@@ -10,6 +10,8 @@ Reference files for submission to the [Docker MCP Registry](https://github.com/d
 | `tools.json` | Pre-populated tool definitions for registry listing |
 | `readme.md` | This file |
 
+`tools.json` lists every tool the server registers. The format has no field for a tool that is registered only when chain features are enabled, so the description of each such tool ends with `Requires CHAIN_ENABLED=true.` `tests/test_registry_manifest.py` fails when the file and the server's tools differ.
+
 ## Submission
 
 To submit this server to the Docker MCP Registry:

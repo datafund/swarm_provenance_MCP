@@ -3639,18 +3639,22 @@ async def handle_upload_data(arguments: Dict[str, Any]) -> CallToolResult:
             response_text += f"   Content Type: {content_type}\n"
         response_text += f"   Stamp Used: `{clean_stamp_id}`\n"
         if sign:
-            response_text += f"   Signing: {sign}\n"
+            response_text += f"   Signing: {sign} (requested)\n"
         response_text += f"\n🔗 Retrieval Information:\n"
         response_text += f"   Reference Hash: `{reference}`\n"
         response_text += f"   💡 Copy this reference hash to download your data later using the 'download_data' tool."
 
-        # Surface notary signature details when present
-        notary_info = result.get("notary") or result.get("signature")
-        if notary_info and isinstance(notary_info, dict):
-            signer = notary_info.get("signer") or notary_info.get("signerAddress")
-            if isinstance(signer, str) and signer:
-                # A gateway field: printed on one line and capped.
-                response_text += f"\n\n🔐 Notary Signature:\n   Signer: {_gw(signer)}"
+        if sign:
+            # The gateway's upload answer has no signature fields (it is
+            # reference, message, expires_at and timing), so the result says
+            # what was requested and shows no signature details.
+            response_text += (
+                "\n\n🔐 Notary Signature:\n"
+                "   Requested: the gateway signs the document on upload.\n"
+                "   Not confirmed by this tool: the gateway's answer has no "
+                "signature details. To check, download the document with "
+                "download_data and read its signatures."
+            )
 
         # Add validation warning if applicable
         if stamp_validation_failed:

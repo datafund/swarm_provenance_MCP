@@ -55,7 +55,7 @@ This MCP server is specifically designed for provenance data use cases, leveragi
 1. Clone the repository:
 ```bash
 git clone https://github.com/datafund/swarm_provenance_MCP.git
-cd swarm_provenance_mcp
+cd swarm_provenance_MCP
 ```
 
 2. Create and activate a virtual environment:
@@ -776,7 +776,7 @@ Add to your `claude_desktop_config.json`:
 git clone https://github.com/datafund/swarm_provenance_MCP.git
 
 # Navigate to the project directory
-cd swarm_provenance_mcp
+cd swarm_provenance_MCP
 
 # Create and activate virtual environment
 python3 -m venv venv
@@ -793,7 +793,7 @@ cp .env.example ~/.config/swarm-provenance-mcp/.env
 
 3. **Configure MCP Server**: Add to Claude Desktop's configuration file:
 
-**macOS/Linux** (`~/Library/Application Support/Claude/claude_desktop_config.json`):
+**macOS** (`~/Library/Application Support/Claude/claude_desktop_config.json`):
 ```json
 {
   "mcpServers": {
@@ -803,6 +803,8 @@ cp .env.example ~/.config/swarm-provenance-mcp/.env
   }
 }
 ```
+
+**Linux**: the macOS path above does not exist on Linux. Use the same `command` in the configuration file of your MCP client.
 
 **Windows** (`%APPDATA%\Claude\claude_desktop_config.json`):
 ```json

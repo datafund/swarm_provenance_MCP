@@ -346,8 +346,12 @@ class SwarmGatewayClient:
         try:
             response.raise_for_status()
         except requests.HTTPError as e:
+            # requests ends the text with the full URL, user:password
+            # included: name the URL without them (nor the query).
+            text = str(e).rsplit(" for url: ", 1)[0]
+            text += f" for url: {url_without_userinfo(response.url)}"
             # The reason phrase comes from the status line: cap it as well.
-            message = one_line(str(e), 2 * MAX_ERROR_DETAIL_CHARS)
+            message = one_line(text, 2 * MAX_ERROR_DETAIL_CHARS)
             if response.status_code == 402:
                 info = parse_payment_required(response)
                 if info["error"]:

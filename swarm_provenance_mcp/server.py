@@ -2982,7 +2982,7 @@ async def handle_purchase_stamp(arguments: Dict[str, Any]) -> CallToolResult:
             return _ambiguous_write_result(
                 "Stamp purchase", e, "list_stamps", _new_batch_hint(label, depth)
             )
-        error_msg = _gateway_error_text(f"Failed to purchase stamp: {str(e)}", e)
+        error_msg = _gateway_error_text(f"Failed to purchase stamp: {_exc_text(e)}", e)
         logger.error(error_msg)
         return CallToolResult(
             content=[
@@ -3201,7 +3201,7 @@ async def handle_get_stamp_status(arguments: Dict[str, Any]) -> CallToolResult:
             isError=True,
         )
     except RequestException as e:
-        error_msg = f"Failed to get stamp status: {str(e)}"
+        error_msg = f"Failed to get stamp status: {_exc_text(e)}"
         logger.error(error_msg)
         return CallToolResult(
             content=[
@@ -3376,7 +3376,7 @@ async def handle_list_stamps(arguments: Dict[str, Any]) -> CallToolResult:
         return CallToolResult(content=[TextContent(type="text", text=response_text)])
 
     except RequestException as e:
-        error_msg = f"Failed to list stamps: {str(e)}"
+        error_msg = f"Failed to list stamps: {_exc_text(e)}"
         logger.error(error_msg)
         return CallToolResult(
             content=[
@@ -3454,7 +3454,7 @@ async def handle_extend_stamp(arguments: Dict[str, Any]) -> CallToolResult:
                 "get_stamp_status",
                 _extension_hint(baseline, arguments.get("duration_hours")),
             )
-        error_msg = _gateway_error_text(f"Failed to extend stamp: {str(e)}", e)
+        error_msg = _gateway_error_text(f"Failed to extend stamp: {_exc_text(e)}", e)
         logger.error(error_msg)
         return CallToolResult(
             content=[
@@ -3682,7 +3682,7 @@ async def handle_upload_data(arguments: Dict[str, Any]) -> CallToolResult:
     except PaymentRequiredError as e:
         return _payment_required_result(e, "upload_data")
     except RequestException as e:
-        error_msg = _gateway_error_text(f"Failed to upload data: {str(e)}", e)
+        error_msg = _gateway_error_text(f"Failed to upload data: {_exc_text(e)}", e)
         logger.error(error_msg)
         return CallToolResult(
             content=[
@@ -4330,7 +4330,7 @@ async def handle_health_check(arguments: Dict[str, Any]) -> CallToolResult:
     except RequestException as e:
         gateway_url = url_without_userinfo(settings.swarm_gateway_url)
         error_msg = f"❌ Connection failed!\n\n"
-        error_msg += f"Error: {str(e)}\n"
+        error_msg += f"Error: {_exc_text(e)}\n"
         error_msg += f"Gateway: {gateway_url}\n\n"
         error_msg += f"🔧 Troubleshooting:\n"
         error_msg += f"   • Check if the gateway server is running\n"
@@ -4567,7 +4567,7 @@ async def handle_check_stamp_health(arguments: Dict[str, Any]) -> CallToolResult
                 TextContent(
                     type="text",
                     text=_format_error(
-                        f"Failed to check stamp health: {str(e)}",
+                        f"Failed to check stamp health: {_exc_text(e)}",
                         retryable=_is_retryable_error(e),
                         next_tool=_recovery_hint(e),
                     ),
@@ -4616,7 +4616,7 @@ async def handle_get_wallet_info(arguments: Dict[str, Any]) -> CallToolResult:
                 TextContent(
                     type="text",
                     text=_format_error(
-                        f"Failed to get wallet info: {str(e)}",
+                        f"Failed to get wallet info: {_exc_text(e)}",
                         retryable=_is_retryable_error(e),
                         next_tool=_recovery_hint(e),
                     ),
@@ -6401,7 +6401,7 @@ async def handle_get_notary_info(arguments: Dict[str, Any]) -> CallToolResult:
                 TextContent(
                     type="text",
                     text=_format_error(
-                        f"Failed to get notary info: {str(e)}",
+                        f"Failed to get notary info: {_exc_text(e)}",
                         retryable=_is_retryable_error(e),
                         next_tool=_recovery_hint(e),
                     ),

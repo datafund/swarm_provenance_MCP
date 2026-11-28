@@ -39,6 +39,7 @@ from .gateway_client import (
     GatewayAnswerUnreadable,
     PaymentRequiredError,
     SwarmGatewayClient,
+    check_content_type,
 )
 from .redact import mask_literal_urls, redact_urls, rpc_host, url_without_userinfo
 from .untrusted import (
@@ -3547,7 +3548,9 @@ async def handle_upload_data(arguments: Dict[str, Any]) -> CallToolResult:
             raise ValueError("Data cannot be empty")
         if not stamp_id:
             raise ValueError("Stamp ID cannot be empty")
-        content_type = arguments.get("content_type", "application/json")
+        content_type = check_content_type(
+            arguments.get("content_type", "application/json")
+        )
         sign = arguments.get("sign") or None
         if sign is not None and sign not in UPLOAD_SIGN_METHODS:
             raise ValueError(

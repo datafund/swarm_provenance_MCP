@@ -32,6 +32,20 @@ def _clean_strings(value: Any) -> Any:
     return value
 
 
+def check_content_type(content_type: Any) -> str:
+    """``content_type`` if it is text with no control character, else
+    ValueError. It becomes a part header of the upload: a line break would
+    add headers or move its own text into the file content."""
+    if not isinstance(content_type, str) or any(
+        ord(c) < 0x20 or ord(c) == 0x7F for c in content_type
+    ):
+        raise ValueError(
+            "content_type must be a MIME type such as application/json, "
+            "without control characters or line breaks"
+        )
+    return content_type
+
+
 class GatewayAnswerUnreadable(requests.exceptions.InvalidJSONError):
     """The gateway answered, but the body could not be read or parsed.
 
@@ -478,6 +492,7 @@ class SwarmGatewayClient:
             raise ValueError(
                 f"Data size {len(data_bytes)} bytes exceeds 4KB limit (4096 bytes). Larger uploads are not currently supported."
             )
+        check_content_type(content_type)
 
         url = f"{self.base_url}/api/v1/data/"
 

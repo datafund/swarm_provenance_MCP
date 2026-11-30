@@ -62,7 +62,9 @@ def test_skills_lists_every_gas_spending_tool_in_the_spending_rules():
     rules = text.split("### 8. Get the user's approval")[1].split("\n---\n")[0]
     for tool in srv.SPENDING_CHAIN_TOOLS:
         assert f"`{tool}`" in rules, tool
-    gas_line = next(l for l in text.splitlines() if l.startswith("| **Gas** |"))
+    gas_line = next(
+        line for line in text.splitlines() if line.startswith("| **Gas** |")
+    )
     for tool in srv.SPENDING_CHAIN_TOOLS:
         assert f"`{tool}`" in gas_line, tool
 
@@ -73,7 +75,8 @@ def test_skills_spending_workflows_mark_the_quote_flow():
     # A numbered step with its continuation lines, in the workflow code blocks.
     steps = re.findall(r"^\d+\. .*(?:\n(?!\d+\. |```).*)*", workflows, re.MULTILINE)
     spending = re.compile(
-        r"^\d+\. (anchor_hash|record_transform|record_merge_transform|set_storage_ref)\b"
+        r"^\d+\. "
+        r"(anchor_hash|record_transform|record_merge_transform|set_storage_ref)\b"
     )
     checked = [step for step in steps if spending.match(step)]
     assert len(checked) >= 6
@@ -85,16 +88,26 @@ def test_skills_spending_workflows_mark_the_quote_flow():
 
 def test_ecosystem_extend_stamp_takes_duration():
     text = ECOSYSTEM.read_text(encoding="utf-8")
-    line = next(l for l in text.splitlines() if l.startswith("- `extend_stamp`"))
+    line = next(
+        row for row in text.splitlines() if row.startswith("- `extend_stamp`")
+    )
     assert "duration_hours" in line
     assert "Add funds" not in line
 
 
-@pytest.mark.parametrize("doc", [SKILLS, SKILL, AGENTS], ids=lambda p: p.name)
-def test_one_maturity_label(doc):
-    text = doc.read_text(encoding="utf-8")
+def _assert_pre_release(text):
     assert not re.search(r"\b(beta|alpha)\b", text, re.IGNORECASE)
     assert "pre-release" in text
+
+
+@pytest.mark.parametrize("doc", [SKILLS, SKILL, AGENTS], ids=lambda p: p.name)
+def test_one_maturity_label(doc):
+    _assert_pre_release(doc.read_text(encoding="utf-8"))
+
+
+def test_mcp_instructions_use_the_same_maturity_label():
+    # Agents receive MCP_INSTRUCTIONS in the initialize handshake.
+    _assert_pre_release(srv.MCP_INSTRUCTIONS)
 
 
 def test_skill_front_matter():
@@ -109,6 +122,9 @@ def test_skill_first_step_is_verification_with_the_demo_placeholder():
     text = SKILL.read_text(encoding="utf-8")
     steps = re.findall(r"^## Step (\d+): (.+)$", text, re.MULTILINE)
     assert steps[0] == ("1", "verify a receipt")
-    marker = "<!-- TODO(datafund/provenance#33): replace <REFERENCE> with the published demo receipt. -->"
+    marker = (
+        "<!-- TODO(datafund/provenance#33): replace <REFERENCE> with the "
+        "published demo receipt. -->"
+    )
     after = text.split(marker)[1].lstrip("\n")
     assert after.startswith("```") and "<REFERENCE>" in after.split("```")[1]

@@ -321,15 +321,43 @@ def _workflow_files(directory):
 
 # -m followed by a marker expression: "-m expr", "-mexpr", "-m=expr".
 M_OPTION = re.compile(r"""(?<![\w-])-m\s*=?\s*(?:"([^"]*)"|'([^']*)'|(\S+))""")
+# A Python interpreter: "python", "python3", "python3.11", "/usr/bin/python3".
+PYTHON = re.compile(r"(?:^|[\s/])python[\d.]*$")
 
 
 def _option_markers(text):
     names = set()
     for match in M_OPTION.finditer(text):
+        # Skip "python -m <module>": that -m names a module, not markers.
+        if PYTHON.search(text[: match.start()].rstrip()):
+            continue
         expr = next(g for g in match.groups() if g is not None)
-        # Skip "python -m pytest": that -m names a module.
         if expr != "pytest":
             names |= _marker_names(expr)
+    return names
+
+
+def _args_markers(args):
+    """Marker names in the -m options of an argument list.
+
+    Reads "-m", "<expr>" pairs and single "-m<expr>" or "-m=<expr>"
+    arguments. Skips the -m of "python -m <module>". An argument that is
+    not a string literal is None; a -m after it is taken as
+    "sys.executable -m <module>".
+    """
+    names = set()
+    for i, arg in enumerate(args):
+        if not isinstance(arg, str) or not arg.startswith("-m"):
+            continue
+        if arg != "-m":
+            names |= _marker_names(arg[2:].lstrip("="))
+            continue
+        prev = args[i - 1] if i else ""
+        if prev is None or PYTHON.search(prev):
+            continue
+        following = args[i + 1] if i + 1 < len(args) else None
+        if isinstance(following, str):
+            names |= _marker_names(following)
     return names
 
 
@@ -341,6 +369,9 @@ def _text_markers(text):
     """
     names = set()
     for line in re.sub(r"\\\n", " ", text).splitlines():
+        # A commented-out command neither trips nor satisfies the guard.
+        if line.lstrip().startswith("#"):
+            continue
         if "pytest" in line:
             names |= _option_markers(line)
     return names
@@ -357,13 +388,7 @@ def _addopts_markers(text):
     addopts = _pytest_options(text).get("addopts", "")
     if isinstance(addopts, str):
         addopts = shlex.split(addopts)
-    names = set()
-    for arg, following in zip(addopts, [*addopts[1:], ""]):
-        if arg == "-m":
-            names |= _marker_names(following)
-        elif arg.startswith("-m"):
-            names |= _marker_names(arg[2:].lstrip("="))
-    return names
+    return _args_markers(addopts)
 
 
 def _registered_markers(text=None):
@@ -389,12 +414,9 @@ def _selected_markers():
         if not isinstance(node, ast.List):
             continue
         items = [e.value if isinstance(e, ast.Constant) else None for e in node.elts]
-        for flag, expr in zip(items, items[1:]):
-            # Skip "python -m pytest": that -m names a module, not markers.
-            if flag == "-m" and isinstance(expr, str) and expr != "pytest":
-                found.setdefault(REGRESSION_RUNNER.name, set()).update(
-                    _marker_names(expr)
-                )
+        names = _args_markers(items)
+        if names:
+            found.setdefault(REGRESSION_RUNNER.name, set()).update(names)
     return found
 
 
@@ -455,6 +477,12 @@ def test_no_test_carries_the_slow_marker():
         ('pytest -m="not slow"\n', {"slow"}),
         ("pytest -m = slow\n", {"slow"}),
         ("pytest --run-mslow\n", set()),
+        ("python -m pip install pytest\n", set()),
+        ("python3 -m pip install pytest\n", set()),
+        ("python3.11 -m pytest tests/x.py\n", set()),
+        ("python3 -m pytest tests/x.py -m slow\n", {"slow"}),
+        ("# pytest -m slow\n", set()),
+        ("  #  run: pytest -m slow\n", set()),
     ],
 )
 def test_text_markers_reads_continued_lines(text, names):
@@ -486,7 +514,6 @@ def test_registered_markers_are_used_by_tests():
     assert unused == [], f"registered markers nothing uses: {unused}"
     for name in ("security", "slow", "regression", "blockchain"):
         assert name not in registered
-
 
 
 @pytest.mark.parametrize(
@@ -533,3 +560,20 @@ def test_registered_markers_survive_a_bracket_in_a_description():
 )
 def test_markers_in_source_counts_only_pytest_marks(source, names):
     assert _markers_in_source(source) == names
+
+
+
+@pytest.mark.parametrize(
+    "args, names",
+    [
+        (["python", "-m", "pytest", "tests/x.py", "-m", "slow"], {"slow"}),
+        (["python", "-m", "pytest", "-mslow"], {"slow"}),
+        (["python", "-m", "pytest", "-m=not slow"], {"slow"}),
+        (["python3", "-m", "pytest", "tests/x.py"], set()),
+        (["python", "-m", "pip", "install", "pytest"], set()),
+        ([None, "-m", "pytest", "-m", "docker"], {"docker"}),
+        (["pytest", "tests/x.py", "--run-performance"], set()),
+    ],
+)
+def test_args_markers_reads_every_m_form(args, names):
+    assert _args_markers(args) == names

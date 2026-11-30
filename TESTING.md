@@ -224,7 +224,6 @@ def test_input_validation(self):
 ### Automated Alerts
 
 Tests are configured to alert on:
-- Performance degradation > 50%
 - Security test failures
 - Schema compliance issues
 - Resource leak detection

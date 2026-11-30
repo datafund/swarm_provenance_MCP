@@ -347,6 +347,7 @@ class TestToolExecution:
         same words as the signed upload result."""
         description = await self._upload_sign_description(server)
         assert "verifiable proof" not in description
+        assert "at upload time. The gateway signs" not in description
         assert (
             "The gateway signs the document on upload and refuses the upload "
             "if it cannot sign."
@@ -366,6 +367,23 @@ class TestToolExecution:
         text = (Path(__file__).resolve().parents[1] / doc).read_text()
         for code in self.SIGN_400_CODES:
             assert f"400 `{code}`" in text, code
+        assert "adds these 400 refusals to the errors of any upload" in text
+        assert 'the `{"data": ...}` envelope included' in text
+        assert "A signing failure inside the gateway" in text
+        assert "returns 500" in text
+
+    async def test_upload_data_sign_description_names_every_refusal(self, server):
+        """Review of #282: every cause of INVALID_DOCUMENT_FORMAT, the depth
+        measured on the whole document, and the 500 of a signing failure
+        (swarm_connect app/api/endpoints/data.py, the except Exception
+        branch of the notary block)."""
+        description = await self._upload_sign_description(server)
+        assert (
+            'INVALID_DOCUMENT_FORMAT when data is not a JSON object with a '
+            '"data" field, or "signatures" is not an array'
+        ) in description
+        assert "in the whole document nest deeper" in description
+        assert "A signing failure inside the gateway returns 500." in description
 
     async def test_upload_data_signed_output_describes_stored_document(
         self, server, mock_gateway_client

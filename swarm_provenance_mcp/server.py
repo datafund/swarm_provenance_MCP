@@ -2224,17 +2224,19 @@ def create_server() -> Server:
                             "type": "string",
                             "description": (
                                 "Signing method for provenance. Use 'notary' to have "
-                                "the gateway sign the data at upload time. "
+                                "the gateway sign the data. "
                                 f"{NOTARY_SIGNS_TEXT} {NOTARY_NOT_CONFIRMED_TEXT} "
                                 "Call get_notary_info first to check that signing is available. "
                                 'With notary, data must be a JSON object with a top-level "data" field, for example {"data": {...}, "signatures": []}. '
                                 '"signatures" is optional and must be an array. The gateway adds its signature to it. '
                                 "sign=notary adds these 400 refusals: "
-                                "INVALID_DOCUMENT_FORMAT for plain text or JSON "
-                                "without a \"data\" field; JSON_TOO_DEEP when "
-                                "objects and arrays nest deeper than the gateway's "
-                                "limit; NOTARY_NOT_ENABLED or NOTARY_NOT_CONFIGURED "
-                                "when the notary is off. "
+                                "INVALID_DOCUMENT_FORMAT when data is not a JSON "
+                                "object with a \"data\" field, or \"signatures\" is "
+                                "not an array; JSON_TOO_DEEP when objects and arrays "
+                                "in the whole document nest deeper than the "
+                                "gateway's limit; NOTARY_NOT_ENABLED or "
+                                "NOTARY_NOT_CONFIGURED when the notary is off. "
+                                "A signing failure inside the gateway returns 500. "
                                 "The stored document is larger than your input, and its content type is always application/json. "
                                 "Omit sign for an unsigned upload."
                             ),

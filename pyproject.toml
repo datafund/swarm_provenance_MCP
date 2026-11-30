@@ -94,10 +94,8 @@ asyncio_mode = "auto"
 markers = [
     "integration: marks tests as integration tests requiring external services",
     "performance: marks tests as performance-focused",
-    "regression: marks tests as regression tests",
     "smoke: marks tests as smoke tests for quick validation",
     "docker: marks tests requiring a running Docker daemon",
-    "blockchain: marks tests exercising blockchain/chain code paths",
 ]
 filterwarnings = [
     "ignore::DeprecationWarning:pydantic.*",

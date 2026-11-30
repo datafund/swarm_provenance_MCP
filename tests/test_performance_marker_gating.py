@@ -403,8 +403,15 @@ def test_docs_are_scanned_for_marker_selections():
 
 
 def test_registered_markers_are_used_by_tests():
-    """A registered marker that no test carries selects nothing (#256)."""
+    """Every registered marker is carried by a test or selected by a command.
+
+    A registered marker that no test carries and no command selects is dead
+    weight: selecting it runs nothing (#256).
+    """
     registered = _registered_markers()
     assert {"performance", "integration", "docker"} <= registered
-    assert "security" not in registered
-    assert "slow" not in registered
+    selected = set().union(*_selected_markers().values())
+    unused = sorted(registered - _markers_used_by_tests() - selected)
+    assert unused == [], f"registered markers nothing uses: {unused}"
+    for name in ("security", "slow", "regression", "blockchain"):
+        assert name not in registered

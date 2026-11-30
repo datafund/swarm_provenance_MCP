@@ -28,6 +28,10 @@ BAD = {
     "nul": "text/plain\x00",
     "tab": "text/plain;\tx=y",
     "del": "text/plain\x7f",
+    "c1-next-line": "text/plain\x85X-Injected: yes",
+    "c1-csi": "text/plain\x9b2J",
+    "line-separator": "text/plain\u2028X-Injected: yes",
+    "paragraph-separator": "text/plain\u2029X-Injected: yes",
 }
 
 

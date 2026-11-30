@@ -3,6 +3,7 @@
 import base64
 import binascii
 import json
+import unicodedata
 from typing import Dict, List, Any, Optional
 import requests
 from requests.exceptions import RequestException
@@ -32,12 +33,19 @@ def _clean_strings(value: Any) -> Any:
     return value
 
 
+# Unicode categories refused in content_type: control characters (Cc) and
+# the line and paragraph separators (Zl, Zp).
+_REFUSED_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})
+
+
 def check_content_type(content_type: Any) -> str:
     """``content_type`` if it is text with no control character, else
     ValueError. It becomes a part header of the upload: a line break would
-    add headers or move its own text into the file content."""
+    add headers or move its own text into the file content. Control
+    characters (C0, DEL and C1) and the Unicode line and paragraph
+    separators are refused."""
     if not isinstance(content_type, str) or any(
-        ord(c) < 0x20 or ord(c) == 0x7F for c in content_type
+        unicodedata.category(c) in _REFUSED_CATEGORIES for c in content_type
     ):
         raise ValueError(
             "content_type must be a MIME type such as application/json, "

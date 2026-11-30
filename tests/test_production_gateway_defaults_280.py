@@ -121,7 +121,10 @@ def test_end_to_end_fixture_uses_the_test_gateway(monkeypatch):
     """With SWARM_GATEWAY_URL unset, the fixture still uses the URL the test
     run forced into the settings, not a production fallback."""
     from swarm_provenance_mcp.config import settings
+    from tests import conftest
     from tests import test_end_to_end_workflow as e2e
+
+    conftest.skip_if_production_run()
 
     monkeypatch.delenv("SWARM_GATEWAY_URL", raising=False)
     gen = e2e.workflow_tester.__wrapped__()
@@ -135,7 +138,9 @@ def test_end_to_end_fixture_uses_the_test_gateway(monkeypatch):
 
 def test_integration_module_uses_the_test_gateway():
     from swarm_provenance_mcp.config import settings
-    from tests import test_integration
+    from tests import conftest, test_integration
+
+    conftest.skip_if_production_run()
 
     assert test_integration.GATEWAY_URL == settings.swarm_gateway_url
     assert PRODUCTION_HOST not in test_integration.GATEWAY_URL
@@ -425,6 +430,16 @@ _PRODUCTION_REQUEST_TESTS = [
         "test_blocked_request_report_hides_userinfo_and_query",
         True,
     ),
+    (
+        "tests.test_production_gateway_defaults_280",
+        "test_end_to_end_fixture_uses_the_test_gateway",
+        "monkeypatch",
+    ),
+    (
+        "tests.test_production_gateway_defaults_280",
+        "test_integration_module_uses_the_test_gateway",
+        False,
+    ),
 ]
 
 
@@ -460,7 +475,12 @@ def test_guard_tests_skip_in_an_opted_in_run(
     owner, _, name = qualname.rpartition(".")
     test = getattr(getattr(target, owner)() if owner else target, name)
     with pytest.raises(pytest.skip.Exception):
-        test([]) if takes_blocked_list else test()
+        if takes_blocked_list == "monkeypatch":
+            test(monkeypatch)
+        elif takes_blocked_list:
+            test([])
+        else:
+            test()
     assert sent == []
 
 
@@ -480,6 +500,8 @@ def test_backslash_refusal_says_the_url_may_be_invalid():
         ("https://u:p@h.example:8443/a/b;s=1?q=2#f", "https://h.example/a/b"),
         ("https://h.example/a;jsessionid=x", "https://h.example/a"),
         ("http://h.example", "http://h.example"),
+        ("http://u:p@[::1]:8000/a?q=1", "http://[::1]/a"),
+        ("https://[2001:db8::1]/", "https://[2001:db8::1]/"),
     ],
 )
 def test_url_label_keeps_scheme_host_and_path_only(url, label):
@@ -525,3 +547,49 @@ def test_user_tests_banner_hides_gateway_userinfo(tmp_path):
     )
     assert "Gateway:  http://127.0.0.1:9" in proc.stdout, proc.stdout
     assert "secret" not in proc.stdout + proc.stderr
+
+
+def test_testing_md_says_the_guard_is_off_in_an_opted_in_run():
+    text = (REPO_ROOT / "TESTING.md").read_text(encoding="utf-8")
+    assert "## The test run never touches the production gateway" not in text
+    assert "## By default, the test run never touches the production gateway" in text
+    assert "turns the guard off for the whole selected test run" in text
+    assert (
+        "SWARM_TEST_ALLOW_PRODUCTION=1 pytest -m integration --run-integration"
+        in text
+    )
+
+
+def test_conftest_docstring_qualifies_the_guard():
+    from tests import conftest
+
+    doc = " ".join(conftest.__doc__.split())
+    assert "unless SWARM_TEST_ALLOW_PRODUCTION=1 is set" in doc.replace("``", "")
+
+
+def _docker_run_lists(tree):
+    """``docker run`` command lists, with the function that holds each."""
+    for func in ast.walk(tree):
+        if not isinstance(func, ast.FunctionDef):
+            continue
+        for node in ast.walk(func):
+            if not isinstance(node, ast.List) or len(node.elts) < 2:
+                continue
+            head = [e.value for e in node.elts[:2] if isinstance(e, ast.Constant)]
+            if head == ["docker", "run"]:
+                yield func.name, node
+
+
+def test_docker_tests_never_start_the_image_with_the_default_gateway():
+    """Every container a test starts gets an explicit SWARM_GATEWAY_URL,
+    unless it overrides the entrypoint and so never starts the server.
+    send_mcp_messages adds the closed port to its command in a loop."""
+    path = REPO_ROOT / "tests" / "test_docker.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    found = list(_docker_run_lists(tree))
+    assert found
+    for func_name, node in found:
+        source = ast.unparse(node)
+        if func_name == "send_mcp_messages" or "--entrypoint" in source:
+            continue
+        assert "SWARM_GATEWAY_URL" in source, f"{func_name}:{node.lineno}"

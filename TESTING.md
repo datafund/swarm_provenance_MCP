@@ -89,19 +89,28 @@ Tests run automatically on:
 - Daily at 2 AM UTC (scheduled)
 - Manual trigger via GitHub Actions
 
-## The test run never touches the production gateway
+## By default, the test run never touches the production gateway
 
 `tests/conftest.py` sets `SWARM_GATEWAY_URL` to `SWARM_TEST_GATEWAY_URL`, or to a
 closed local port if that is unset, before the package is imported. A shell
 `SWARM_GATEWAY_URL` or `.env` value does not leak into tests. Tests marked
 `integration` are skipped unless `--run-integration` is passed, and tests marked
-`performance` are skipped unless `--run-performance` is passed. Any request to
-the production gateway host fails the test that sent it.
+`performance` are skipped unless `--run-performance` is passed. Unless
+`SWARM_TEST_ALLOW_PRODUCTION=1` is set as described below, any request to the
+production gateway host fails the test that sent it.
 
 The run fails closed. If `SWARM_TEST_GATEWAY_URL` names the production
 gateway, pytest stops with a usage error before any test runs. To run against
 production on purpose, also set `SWARM_TEST_ALLOW_PRODUCTION=1`
 in the environment, not in the env file. Each such run can buy real stamps.
+The opt-in turns the guard off for the whole selected test run, so select only
+the integration tests:
+
+```bash
+SWARM_TEST_GATEWAY_URL=https://provenance-gateway.datafund.io \
+SWARM_TEST_ALLOW_PRODUCTION=1 pytest -m integration --run-integration
+```
+
 Test modules have no `__main__` blocks that buy stamps: run them through
 pytest.
 

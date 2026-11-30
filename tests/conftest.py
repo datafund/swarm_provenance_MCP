@@ -1,6 +1,6 @@
 """Shared test setup.
 
-The default test run must never reach the production gateway: several tests
+By default the test run never reaches the production gateway: several tests
 create stamps or upload data through the default ``SWARM_GATEWAY_URL``.
 
 * ``SWARM_GATEWAY_URL`` is forced to ``SWARM_TEST_GATEWAY_URL`` if set, else
@@ -11,7 +11,8 @@ create stamps or upload data through the default ``SWARM_GATEWAY_URL``.
 * Tests marked ``performance`` assert on wall-clock time, which depends on
   machine load. They are skipped unless ``--run-performance`` is given.
 * Any HTTP request to the production gateway host fails the test that made
-  it, even if the test swallows the exception.
+  it, even if the test swallows the exception, unless
+  ``SWARM_TEST_ALLOW_PRODUCTION=1`` is set (see the next point).
 * The run fails closed: if ``SWARM_TEST_GATEWAY_URL`` names the production
   gateway, pytest stops with a usage error unless
   ``SWARM_TEST_ALLOW_PRODUCTION=1`` is also set in the environment (not in

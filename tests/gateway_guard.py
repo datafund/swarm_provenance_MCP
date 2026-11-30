@@ -59,6 +59,8 @@ def url_label(url: str) -> str:
         host = parts.hostname or ""
     except ValueError:
         return "<unparsable URL>"
+    if ":" in host:  # IPv6: keep the brackets the URL needs
+        host = f"[{host}]"
     path = parts.path.split(";", 1)[0]
     return f"{parts.scheme}://{host}{path}"
 

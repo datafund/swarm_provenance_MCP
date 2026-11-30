@@ -5336,15 +5336,7 @@ async def handle_get_provenance(arguments: Dict[str, Any]) -> CallToolResult:
 
         record = await asyncio.to_thread(_chain_reader().get, clean_hash)
 
-        from datetime import datetime, timezone
-
-        timestamp_str = "unknown"
-        if record.timestamp:
-            try:
-                dt = datetime.fromtimestamp(record.timestamp, tz=timezone.utc)
-                timestamp_str = dt.strftime("%Y-%m-%d %H:%M:%S UTC")
-            except (ValueError, OSError):
-                timestamp_str = str(record.timestamp)
+        timestamp_str = _format_chain_timestamp(record.timestamp)
 
         status_labels = {
             0: "ACTIVE — data is live and accessible",
@@ -5352,17 +5344,17 @@ async def handle_get_provenance(arguments: Dict[str, Any]) -> CallToolResult:
             2: "DELETED — data marked as deleted",
         }
         status_text = status_labels.get(
-            record.status.value, f"UNKNOWN ({record.status.value})"
+            record.status.value, f"UNKNOWN ({_gw(record.status.value, 20)})"
         )
 
         response_text = f"⛓️  Provenance Record\n\n"
         response_text += f"   Swarm Hash: {clean_hash}\n"
-        response_text += f"   Owner: {record.owner}\n"
+        response_text += f"   Owner: {_chain_address(record.owner)}\n"
         response_text += f"   Registered: {timestamp_str}\n"
         response_text += f"   Data Type: {quote(record.data_type)}\n"
         response_text += f"   Status: {status_text}"
         if record.storage_ref:
-            response_text += f"\n   Storage Ref: {record.storage_ref}"
+            response_text += f"\n   Storage Ref: {_chain_hash(record.storage_ref)}"
 
         if record.transformations:
             response_text += f"\n\n   Transformations ({len(record.transformations)}):"
@@ -5373,7 +5365,7 @@ async def handle_get_provenance(arguments: Dict[str, Any]) -> CallToolResult:
         if record.accessors:
             response_text += f"\n\n   Accessors ({len(record.accessors)}):"
             for addr in record.accessors[:_MAX_LISTED]:
-                response_text += f"\n     - {addr}"
+                response_text += f"\n     - {_chain_address(addr)}"
             response_text += _more_note(record.accessors)
 
         response_text += f"\n\n{QUOTED_NOTE}"
@@ -6323,25 +6315,17 @@ async def handle_lookup_by_storage_ref(arguments: Dict[str, Any]) -> CallToolRes
             record = None
 
         if record:
-            from datetime import datetime, timezone
-
-            timestamp_str = "unknown"
-            if record.timestamp:
-                try:
-                    dt = datetime.fromtimestamp(record.timestamp, tz=timezone.utc)
-                    timestamp_str = dt.strftime("%Y-%m-%d %H:%M:%S UTC")
-                except (ValueError, OSError):
-                    timestamp_str = str(record.timestamp)
+            timestamp_str = _format_chain_timestamp(record.timestamp)
 
             response_text = (
                 f"⛓️  Found — storage reference is linked to a provenance record\n\n"
             )
             response_text += f"   Storage Ref: {clean_ref}\n"
-            response_text += f"   Data Hash: {record.data_hash}\n"
-            response_text += f"   Owner: {record.owner}\n"
+            response_text += f"   Data Hash: {_chain_hash(record.data_hash)}\n"
+            response_text += f"   Owner: {_chain_address(record.owner)}\n"
             response_text += f"   Registered: {timestamp_str}\n"
             response_text += f"   Data Type: {quote(record.data_type)}\n"
-            response_text += f"   Status: {record.status.name}"
+            response_text += f"   Status: {_gw(record.status.name, 20)}"
             response_text += f"\n\n{QUOTED_NOTE}"
             response_text += _format_hints(
                 "download_data", ["get_provenance", "verify_hash"]

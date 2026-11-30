@@ -562,7 +562,6 @@ def test_markers_in_source_counts_only_pytest_marks(source, names):
     assert _markers_in_source(source) == names
 
 
-
 @pytest.mark.parametrize(
     "args, names",
     [

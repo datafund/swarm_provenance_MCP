@@ -115,6 +115,10 @@ def _server_yaml_env():
 
 
 # Settings fields that are not user settings, so server.yaml leaves them out.
+# The test checks Settings fields only. SWARM_PROVENANCE_ENV_FILE is read with
+# os.environ, not through Settings, and server.yaml leaves it out on purpose:
+# it names an env file on the host, and in a container the registry passes
+# each setting as its own variable.
 NOT_IN_SERVER_YAML = {
     # Identifies the server in the MCP handshake and the User-Agent header.
     "MCP_SERVER_NAME",
@@ -132,7 +136,7 @@ def _settings_env_names():
     return names
 
 
-def test_server_yaml_declares_every_setting():
+def test_server_yaml_declares_every_settings_field():
     env = _server_yaml_env()
     names = _settings_env_names()
 

@@ -1503,7 +1503,9 @@ class TestUploadOutcomeUnknown:
         self, server, field, value
     ):
         """message and expires_at are in the gateway's upload answer. On a
-        signed upload no value of theirs adds a line or a hint."""
+        signed upload no value of theirs adds a line or a hint. The handler
+        does not print these fields today; this test fails if a future change
+        prints them unsafely."""
         answer = {
             "reference": "b" * 64,
             "message": "Data uploaded successfully",

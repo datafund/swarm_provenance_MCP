@@ -63,6 +63,7 @@ class Settings(BaseSettings):
     # Swarm Gateway Configuration
     swarm_gateway_url: str = Field(
         default="https://provenance-gateway.datafund.io",
+        repr=False,
         description="URL of the swarm_connect FastAPI gateway",
     )
 

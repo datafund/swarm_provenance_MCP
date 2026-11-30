@@ -197,6 +197,13 @@ def _contract_error_reason(client, error) -> str:
     return f"{error} Chain: {chain}."
 
 
+def _startup_log_text(error) -> str:
+    """Chain start-up error text with the configured RPC URLs masked, also
+    those without a scheme, which no URL pattern matches."""
+    urls = [settings.chain_rpc_url] + (_parse_rpc_fallbacks() or [])
+    return redact_urls(mask_literal_urls(error, [u for u in urls if u]))
+
+
 def _verify_write_contract(client):
     """
     Start-up check that the configured address holds the DataProvenance
@@ -220,14 +227,14 @@ def _verify_write_contract(client):
         client.probe_contract(timeout=STARTUP_CONTRACT_CHECK_TIMEOUT)
     except ChainConfigurationError as e:
         reason = _contract_error_reason(client, e)
-        logger.error("Chain writes disabled: %s", redact_urls(reason))
+        logger.error("Chain writes disabled: %s", _startup_log_text(reason))
         _unverified_write_client = client
         return None, reason
     except Exception as e:
         logger.warning(
             "Could not verify the contract at start-up (%s); it is checked "
             "again before the first transaction",
-            redact_urls(e),
+            _startup_log_text(e),
         )
     return client, None
 
@@ -260,13 +267,6 @@ async def _recheck_write_contract() -> None:
     chain_client = client
     _chain_init_error = None
     _unverified_write_client = None
-
-
-def _startup_log_text(error) -> str:
-    """Chain start-up error text with the configured RPC URLs masked, also
-    those without a scheme, which no URL pattern matches."""
-    urls = [settings.chain_rpc_url] + (_parse_rpc_fallbacks() or [])
-    return redact_urls(mask_literal_urls(error, [u for u in urls if u]))
 
 
 if settings.chain_enabled:
@@ -6511,7 +6511,8 @@ async def main():
                     logger.info("Chain: %s (wallet connected)", chain_client.chain)
                 elif CHAIN_AVAILABLE and _chain_init_error:
                     logger.info(
-                        "Chain: writes disabled — %s", redact_urls(_chain_init_error)
+                        "Chain: writes disabled — %s",
+                        _startup_log_text(_chain_init_error),
                     )
                 elif CHAIN_AVAILABLE:
                     logger.info("Chain: %s (read-only, no wallet)", settings.chain_name)

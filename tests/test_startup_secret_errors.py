@@ -182,15 +182,17 @@ class TestOtherSettingsRefusalTextUnchanged:
 class TestSettingsRepr:
     """repr(settings) can reach a log line or a test report."""
 
-    def test_wallet_key_and_rpc_urls_are_not_in_repr(self):
+    def test_secret_settings_are_not_in_repr(self):
         s = config.Settings(
-            swarm_gateway_url="http://127.0.0.1:9",
+            swarm_gateway_url=SECRET_URL,
             provenance_wallet_key=TEST_KEY,
             chain_rpc_url="https://rpc.example/v2/RPCSECRET?k=QSECRET",
             chain_rpc_urls="https://fb.example/v2/FBSECRET",
         )
         text = repr(s) + str(s)
         for part in (TEST_KEY[2:], "RPCSECRET", "QSECRET", "FBSECRET"):
+            assert part not in text
+        for part in SECRET_PARTS:
             assert part not in text
         assert "chain_name='base-sepolia'" in text
 
@@ -222,14 +224,36 @@ _PATCHED_INIT = textwrap.dedent(
     """
 )
 
+# ChainClient stand-in whose start-up contract check raises ``error``
+# quoting the configured RPC URLs.
+_PATCHED_PROBE = textwrap.dedent(
+    """
+    import swarm_provenance_mcp.chain as chain
+    from swarm_provenance_mcp.chain.exceptions import ChainConfigurationError
+
+    class Client:
+        chain = "localhost"
+        contract_address = "0x" + "11" * 20
+
+        def __init__(self, **kwargs):
+            self.urls = (kwargs["rpc_url"], kwargs["rpc_fallbacks"][0])
+
+        def probe_contract(self, timeout):
+            raise {error}("no answer from %s or %s" % self.urls)
+
+    chain.ChainClient = Client
+    import swarm_provenance_mcp.server
+    """
+)
+
 RPC_URL = "127.0.0.1:9/v2/RPCSECRET?k=QSECRET"
 FALLBACK_URL = "127.0.0.1:9/v3/FBSECRET"
 
 
-def _chain_start(tmp_path, error):
+def _chain_start(tmp_path, error, template=_PATCHED_INIT):
     return _run(
         tmp_path,
-        _PATCHED_INIT.format(error=error),
+        template.format(error=error),
         SWARM_GATEWAY_URL="http://127.0.0.1:9",
         CHAIN_ENABLED="true",
         CHAIN_NAME="localhost",
@@ -256,13 +280,30 @@ class TestChainInitLogLines:
 
     def test_chain_id_mismatch_log_line_masks_rpc_urls(self, tmp_path):
         # Only the log line is checked: the exception itself still ends
-        # start-up with its traceback (exit code 1), as before.
+        # start-up with its traceback (exit code 1), as before. That is safe
+        # today because the real ChainIdMismatchError message names only the
+        # RPC host (provider.py, _host).
         proc = _chain_start(tmp_path, "ChainIdMismatchError")
         assert proc.returncode == 1
         line = _log_line(proc.stderr, "Chain configuration refused:")
         assert "127.0.0.1" in line
         for part in ("RPCSECRET", "QSECRET", "FBSECRET"):
             assert part not in line
+
+    @pytest.mark.parametrize(
+        "error, start",
+        [
+            ("ChainConfigurationError", "Chain writes disabled:"),
+            ("RuntimeError", "Could not verify the contract at start-up"),
+        ],
+    )
+    def test_contract_check_log_lines_mask_rpc_urls(self, tmp_path, error, start):
+        proc = _chain_start(tmp_path, error, _PATCHED_PROBE)
+        assert proc.returncode == 0, proc.stderr
+        line = _log_line(proc.stderr, start)
+        assert "127.0.0.1" in line
+        for part in ("RPCSECRET", "QSECRET", "FBSECRET"):
+            assert part not in proc.stderr
 
     def test_invalid_wallet_key_is_not_printed(self, tmp_path):
         """Regression test: passes on the base code too."""
@@ -279,3 +320,35 @@ class TestChainInitLogLines:
             proc.stderr
         )
         assert "notakey" not in proc.stderr
+
+
+async def test_main_writes_disabled_log_line_masks_rpc_urls(monkeypatch, caplog):
+    import contextlib
+    import logging
+    from unittest.mock import AsyncMock, MagicMock
+
+    from swarm_provenance_mcp import server as srv
+
+    @contextlib.asynccontextmanager
+    async def fake_stdio():
+        yield None, None
+
+    fake = MagicMock()
+    fake.run = AsyncMock()
+    monkeypatch.setattr(srv, "create_server", lambda: fake)
+    monkeypatch.setattr(srv, "stdio_server", fake_stdio)
+    monkeypatch.setattr(srv, "gateway_client", MagicMock())
+    monkeypatch.setattr(srv, "chain_client", None)
+    monkeypatch.setattr(srv, "CHAIN_AVAILABLE", True)
+    monkeypatch.setattr(srv.settings, "chain_enabled", True)
+    monkeypatch.setattr(srv.settings, "chain_rpc_url", RPC_URL)
+    monkeypatch.setattr(srv.settings, "chain_rpc_urls", FALLBACK_URL)
+    monkeypatch.setattr(
+        srv, "_chain_init_error", f"no code via {RPC_URL} or {FALLBACK_URL}."
+    )
+    with caplog.at_level(logging.INFO, logger=srv.logger.name):
+        await srv.main()
+    line = _log_line(caplog.text, "Chain: writes disabled")
+    assert "127.0.0.1" in line
+    for part in ("RPCSECRET", "QSECRET", "FBSECRET"):
+        assert part not in caplog.text

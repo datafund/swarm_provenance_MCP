@@ -51,3 +51,43 @@ def test_negative_l1_fee_does_not_raise_session_budget():
     with pytest.raises(ChainSpendLimitError, match="budget"):
         client._send_transaction(_tx())
     assert w3.eth.send_raw_transaction.call_count == 1
+
+
+# A float the endpoint sends that int() cannot read: inf and -inf raise
+# OverflowError, nan raises ValueError. Each keeps the worst case.
+UNREADABLE = {
+    f"{field}-{name}": (field, value)
+    for field in ("gasUsed", "l1Fee")
+    for name, value in (
+        ("inf", float("inf")),
+        ("minus-inf", float("-inf")),
+        ("nan", float("nan")),
+    )
+}
+
+
+def _receipt(field, value):
+    receipt = {"gasUsed": 90_000, "effectiveGasPrice": 6_000_000}
+    receipt[field] = value
+    return receipt
+
+
+@pytest.mark.parametrize("name", sorted(UNREADABLE))
+def test_unreadable_float_figure_keeps_worst_case(name):
+    guard = SpendGuard(BASE_MAINNET)
+    reserved = guard.reserve(10**12)
+    guard.settle(reserved, _receipt(*UNREADABLE[name]))
+    assert guard.spent_wei == 10**12
+
+
+@pytest.mark.parametrize("name", sorted(UNREADABLE))
+def test_unreadable_float_figure_does_not_fail_landed_transaction(name):
+    w3 = _web3()
+    receipt = dict(w3.eth.wait_for_transaction_receipt.return_value)
+    field, value = UNREADABLE[name]
+    receipt[field] = value
+    w3.eth.wait_for_transaction_receipt.return_value = receipt
+    client = _client(w3)
+    assert client._send_transaction(_tx()) is receipt
+    # Worst case: 120_000 gas x 0.011 gwei.
+    assert client.spend.spent_wei == 120_000 * 11_000_000

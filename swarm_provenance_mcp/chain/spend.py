@@ -251,14 +251,14 @@ class SpendGuard:
         the L1 data fee when the receipt reports one), if known."""
         try:
             figures = [int(receipt["gasUsed"]), int(receipt["effectiveGasPrice"])]
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, OverflowError):
             return  # keep the worst case
         l1_fee = receipt.get("l1Fee") if hasattr(receipt, "get") else None
         l1 = 0
         if l1_fee is not None:
             try:
                 l1 = int(l1_fee, 16) if isinstance(l1_fee, str) else int(l1_fee)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 return  # unreadable: keep the worst case
         if min(figures + [l1]) < 0:
             return  # the endpoint's figures; a cost is never negative

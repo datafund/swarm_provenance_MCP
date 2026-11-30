@@ -20,6 +20,21 @@ CONFIG_DIR_NAME = "swarm-provenance-mcp"
 # rate-limited free tier), "" sends no header. The server cannot pay x402.
 PAYMENT_MODES = ("free", "")
 
+GATEWAY_URL_RULE = (
+    "SWARM_GATEWAY_URL must be an http:// or https:// URL with a host and, if "
+    "given, a numeric port"
+)
+
+# Settings whose value can hold a secret: a URL can carry credentials or an
+# API key, and the wallet key is one. Their refusal text is never taken from
+# pydantic, whose message or context can quote the value.
+SECRET_SETTING_RULES = {
+    "swarm_gateway_url": GATEWAY_URL_RULE,
+    "chain_rpc_url": None,
+    "chain_rpc_urls": None,
+    "provenance_wallet_key": None,
+}
+
 
 def is_loopback_host(host: Optional[str]) -> bool:
     """Whether ``host`` is localhost or a loopback address."""
@@ -92,16 +107,19 @@ class Settings(BaseSettings):
 
     provenance_wallet_key: Optional[str] = Field(
         default=None,
+        repr=False,
         description="Private key for signing chain transactions (hex, with or without 0x)",
     )
 
     chain_rpc_url: Optional[str] = Field(
         default=None,
+        repr=False,
         description="Custom RPC endpoint URL (uses chain preset if not set)",
     )
 
     chain_rpc_urls: Optional[str] = Field(
         default=None,
+        repr=False,
         description="Comma-separated fallback RPC URLs, tried in order after CHAIN_RPC_URL",
     )
 
@@ -176,10 +194,7 @@ class Settings(BaseSettings):
         except ValueError:
             parts, host = None, None
         if parts is None or parts.scheme.lower() not in ("http", "https") or not host:
-            raise ValueError(
-                "SWARM_GATEWAY_URL must be an http:// or https:// URL with a host "
-                "and, if given, a numeric port"
-            )
+            raise ValueError(GATEWAY_URL_RULE)
         if is_plain_http_remote(value):
             logger.warning(
                 "SWARM_GATEWAY_URL uses plain http to %s: requests and uploads are "
@@ -354,6 +369,18 @@ def _error_items(error: ValidationError) -> list:
         return []
 
 
+def _secret_refusal(field: str, name: str) -> str:
+    """Refusal text for a setting that can hold a secret, from this module's
+    own rule text only."""
+    rule = SECRET_SETTING_RULES[field]
+    if rule:
+        return rule
+    return (
+        f"{name}: the value was refused. It is not shown because it can hold "
+        "a secret."
+    )
+
+
 def _refusal_message(error: ValidationError) -> str:
     """One line per refused setting: variable name and rule, without input."""
     lines = []
@@ -361,7 +388,11 @@ def _refusal_message(error: ValidationError) -> str:
         if not isinstance(item, dict):
             continue
         loc = item.get("loc")
-        name = str(loc[0]).upper() if isinstance(loc, (tuple, list)) and loc else "?"
+        field = str(loc[0]) if isinstance(loc, (tuple, list)) and loc else "?"
+        name = field.upper()
+        if field.lower() in SECRET_SETTING_RULES:
+            lines.append(_secret_refusal(field.lower(), name))
+            continue
         rule = str(item.get("msg", "invalid value"))
         rule = rule.removeprefix("Value error, ")
         lines.append(rule if rule.startswith(name) else f"{name}: {rule}")

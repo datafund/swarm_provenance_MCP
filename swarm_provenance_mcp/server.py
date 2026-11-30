@@ -262,6 +262,13 @@ async def _recheck_write_contract() -> None:
     _unverified_write_client = None
 
 
+def _startup_log_text(error) -> str:
+    """Chain start-up error text with the configured RPC URLs masked, also
+    those without a scheme, which no URL pattern matches."""
+    urls = [settings.chain_rpc_url] + (_parse_rpc_fallbacks() or [])
+    return redact_urls(mask_literal_urls(error, [u for u in urls if u]))
+
+
 if settings.chain_enabled:
     try:
         from .chain import CHAIN_AVAILABLE as _chain_avail, ChainClient
@@ -304,7 +311,7 @@ if settings.chain_enabled:
         if isinstance(e, ChainIdMismatchError):
             # The RPC is on another chain than CHAIN_NAME: refuse to start
             # rather than serve reads from, or sign for, the wrong network.
-            logger.error("Chain configuration refused: %s", redact_urls(e))
+            logger.error("Chain configuration refused: %s", _startup_log_text(e))
             raise
         # chain_client stays None but CHAIN_AVAILABLE remains True —
         # read-only tools (verify_hash, get_provenance, etc.) work
@@ -316,7 +323,7 @@ if settings.chain_enabled:
                 settings.chain_name,
             )
         else:
-            logger.warning("Chain client init failed: %s", redact_urls(e))
+            logger.warning("Chain client init failed: %s", _startup_log_text(e))
 
 
 def _load_skills_content() -> str:

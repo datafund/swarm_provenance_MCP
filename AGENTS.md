@@ -25,7 +25,7 @@ pytest -m "not integration and not docker"
 
 Run black and ruff on the files you changed (for example `ruff check --select E,F <files>`); see `CLAUDE.md` for the rest.
 
-That `pytest` command runs the unit suite. It never calls the production gateway: `tests/conftest.py` points the run at a closed local port and skips the `integration` and `performance` tests unless you pass `--run-integration` or `--run-performance`. Do not run `user-tests/`; it buys real stamps. When Docker is available, also run the Docker tests: `pytest tests/test_docker.py -v -m docker`.
+That `pytest` command runs the unit suite. It never calls the production gateway: `tests/conftest.py` points the run at a closed local port, unless `SWARM_TEST_GATEWAY_URL` names another gateway, and skips the `integration` and `performance` tests unless you pass `--run-integration` or `--run-performance`. Do not run `user-tests/`; it buys real stamps. When Docker is available, also run the Docker tests: `pytest tests/test_docker.py -v -m docker`.
 
 If you change a tool, a prompt or agent-facing text, update `swarm_provenance_mcp/SKILLS.md`, `MCP_usage_ecosystem.md` and the skill in the same change. `tests/test_agent_docs_235.py` checks that the documents name every tool and prompt.
 

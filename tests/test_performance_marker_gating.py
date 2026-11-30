@@ -6,6 +6,13 @@ Timing assertions depend on machine load, so tests that make them carry the
 
 import ast
 import re
+import shlex
+import sys
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:  # pytest depends on tomli before Python 3.11
+    import tomli as tomllib
 from pathlib import Path
 
 import pytest
@@ -263,17 +270,44 @@ def test_clock_detector_ignores_non_clock_calls(source):
     assert not _detects(source)
 
 
+def _markers_in_source(source):
+    """Marker names applied as ``pytest.mark.<name>`` in a module.
+
+    Also counts ``pt.mark.<name>`` after ``import pytest as pt`` and
+    ``mark.<name>`` after ``from pytest import mark``. Any other
+    ``<x>.mark.<name>`` is not a pytest marker.
+    """
+    tree = ast.parse(source)
+    pytest_names, mark_names = set(), set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "pytest":
+                    pytest_names.add(alias.asname or "pytest")
+        elif isinstance(node, ast.ImportFrom) and node.module == "pytest":
+            for alias in node.names:
+                if alias.name == "mark":
+                    mark_names.add(alias.asname or "mark")
+    used = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Attribute):
+            continue
+        base = node.value
+        if (
+            isinstance(base, ast.Attribute)
+            and base.attr == "mark"
+            and isinstance(base.value, ast.Name)
+            and base.value.id in pytest_names
+        ) or (isinstance(base, ast.Name) and base.id in mark_names):
+            used.add(node.attr)
+    return used
+
+
 def _markers_used_by_tests():
     """Marker names that at least one test module applies."""
     used = set()
     for path in TESTS_DIR.rglob("*.py"):
-        for node in ast.walk(ast.parse(path.read_text())):
-            if (
-                isinstance(node, ast.Attribute)
-                and isinstance(node.value, ast.Attribute)
-                and node.value.attr == "mark"
-            ):
-                used.add(node.attr)
+        used |= _markers_in_source(path.read_text())
     return used
 
 
@@ -285,6 +319,20 @@ def _workflow_files(directory):
     return sorted([*directory.glob("*.yml"), *directory.glob("*.yaml")])
 
 
+# -m followed by a marker expression: "-m expr", "-mexpr", "-m=expr".
+M_OPTION = re.compile(r"""(?<![\w-])-m\s*=?\s*(?:"([^"]*)"|'([^']*)'|(\S+))""")
+
+
+def _option_markers(text):
+    names = set()
+    for match in M_OPTION.finditer(text):
+        expr = next(g for g in match.groups() if g is not None)
+        # Skip "python -m pytest": that -m names a module.
+        if expr != "pytest":
+            names |= _marker_names(expr)
+    return names
+
+
 def _text_markers(text):
     """Marker names in the pytest -m expressions of a shell or YAML text.
 
@@ -293,22 +341,37 @@ def _text_markers(text):
     """
     names = set()
     for line in re.sub(r"\\\n", " ", text).splitlines():
-        if "pytest" not in line:
-            continue
-        for match in re.finditer(r"""-m\s+(?:"([^"]*)"|'([^']*)'|(\S+))""", line):
-            expr = next(g for g in match.groups() if g is not None)
-            # Skip "python -m pytest": that -m names a module.
-            if expr != "pytest":
-                names |= _marker_names(expr)
+        if "pytest" in line:
+            names |= _option_markers(line)
     return names
 
 
-def _registered_markers():
+def _pytest_options(text):
+    return tomllib.loads(text).get("tool", {}).get("pytest", {}).get(
+        "ini_options", {}
+    )
+
+
+def _addopts_markers(text):
+    """Marker names in the -m expressions of pyproject.toml addopts."""
+    addopts = _pytest_options(text).get("addopts", "")
+    if isinstance(addopts, str):
+        addopts = shlex.split(addopts)
+    names = set()
+    for arg, following in zip(addopts, [*addopts[1:], ""]):
+        if arg == "-m":
+            names |= _marker_names(following)
+        elif arg.startswith("-m"):
+            names |= _marker_names(arg[2:].lstrip("="))
+    return names
+
+
+def _registered_markers(text=None):
     """Marker names registered in pyproject.toml (pytest ini_options)."""
-    text = PYPROJECT.read_text()
-    block = text[text.index("markers = [") :]
-    block = block[: block.index("]")]
-    return set(re.findall(r'^\s*"(\w+):', block, re.MULTILINE))
+    if text is None:
+        text = PYPROJECT.read_text()
+    markers = _pytest_options(text).get("markers", [])
+    return {m.split(":", 1)[0].strip() for m in markers}
 
 
 def _selected_markers():
@@ -319,6 +382,9 @@ def _selected_markers():
         names = _text_markers(path.read_text())
         if names:
             found.setdefault(path.name, set()).update(names)
+    names = _addopts_markers(PYPROJECT.read_text())
+    if names:
+        found.setdefault(PYPROJECT.name, set()).update(names)
     for node in ast.walk(ast.parse(REGRESSION_RUNNER.read_text())):
         if not isinstance(node, ast.List):
             continue
@@ -384,6 +450,11 @@ def test_no_test_carries_the_slow_marker():
         ("pytest tests/x.py \\\n  --tb=short \\\n  -m slow\n", {"slow"}),
         ("python -m pytest tests/x.py\n", set()),
         ("python -m pip install -e .\n", set()),
+        ("pytest -mslow\n", {"slow"}),
+        ("pytest -m=slow\n", {"slow"}),
+        ('pytest -m="not slow"\n', {"slow"}),
+        ("pytest -m = slow\n", {"slow"}),
+        ("pytest --run-mslow\n", set()),
     ],
 )
 def test_text_markers_reads_continued_lines(text, names):
@@ -405,8 +476,8 @@ def test_docs_are_scanned_for_marker_selections():
 def test_registered_markers_are_used_by_tests():
     """Every registered marker is carried by a test or selected by a command.
 
-    A registered marker that no test carries and no command selects is dead
-    weight: selecting it runs nothing (#256).
+    A registered marker that no test carries and no command selects has no
+    use: selecting it runs nothing (#256).
     """
     registered = _registered_markers()
     assert {"performance", "integration", "docker"} <= registered
@@ -415,3 +486,50 @@ def test_registered_markers_are_used_by_tests():
     assert unused == [], f"registered markers nothing uses: {unused}"
     for name in ("security", "slow", "regression", "blockchain"):
         assert name not in registered
+
+
+
+@pytest.mark.parametrize(
+    "text, names",
+    [
+        ('[tool.pytest.ini_options]\naddopts = "-v -m \'not slow\'"\n', {"slow"}),
+        ('[tool.pytest.ini_options]\naddopts = ["-v", "-mslow"]\n', {"slow"}),
+        ('[tool.pytest.ini_options]\naddopts = ["-m=not slow"]\n', {"slow"}),
+        ('[tool.pytest.ini_options]\naddopts = ["-m", "not slow"]\n', {"slow"}),
+        ('[tool.pytest.ini_options]\naddopts = "-v --tb=short"\n', set()),
+        ("[tool.other]\nx = 1\n", set()),
+    ],
+)
+def test_addopts_markers(text, names):
+    assert _addopts_markers(text) == names
+
+
+def test_registered_markers_survive_a_bracket_in_a_description():
+    text = (
+        "[tool.pytest.ini_options]\n"
+        "markers = [\n"
+        '    "alpha: uses [brackets] in its text",\n'
+        '    "beta: second",\n'
+        "]\n"
+    )
+    assert _registered_markers(text) == {"alpha", "beta"}
+
+
+@pytest.mark.parametrize(
+    "source, names",
+    [
+        ("import pytest\n@pytest.mark.alpha\ndef test_a(): pass\n", {"alpha"}),
+        ("import pytest as pt\n@pt.mark.alpha\ndef test_a(): pass\n", {"alpha"}),
+        ("from pytest import mark\n@mark.alpha\ndef test_a(): pass\n", {"alpha"}),
+        (
+            "from pytest import mark as m\n@m.alpha\ndef test_a(): pass\n",
+            {"alpha"},
+        ),
+        ("import pytest\npytestmark = pytest.mark.alpha\n", {"alpha"}),
+        ("x = record.mark.alpha\n", set()),
+        ("import pytest\nx = other.mark.alpha\n", set()),
+        ("mark = object()\nx = mark.alpha\n", set()),
+    ],
+)
+def test_markers_in_source_counts_only_pytest_marks(source, names):
+    assert _markers_in_source(source) == names

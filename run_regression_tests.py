@@ -53,7 +53,7 @@ def main():
     parser.add_argument("--quick", action="store_true",
                        help="Run only quick smoke tests")
     parser.add_argument("--full", action="store_true",
-                       help="Run all test suites")
+                       help="Run every suite in this runner")
     parser.add_argument("--security", action="store_true",
                        help="Run only security tests")
     parser.add_argument("--performance", action="store_true",

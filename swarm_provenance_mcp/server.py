@@ -5259,9 +5259,9 @@ async def handle_verify_hash(arguments: Dict[str, Any]) -> CallToolResult:
                 response_text += "   Expected owner: matches\n"
             response_text += f"   Registered: {timestamp_str}\n"
             response_text += f"   Data Type: {quote(record.data_type)}\n"
-            response_text += f"   Status: {record.status.name}"
+            response_text += f"   Status: {_gw(record.status.name, 20)}"
             if record.storage_ref:
-                response_text += f"\n   Storage Ref: {record.storage_ref}"
+                response_text += f"\n   Storage Ref: {_chain_hash(record.storage_ref)}"
             response_text += f"\n\n{QUOTED_NOTE}"
             response_text += _format_hints(
                 "download_data", ["anchor_hash", "health_check"]
@@ -5343,9 +5343,13 @@ async def handle_get_provenance(arguments: Dict[str, Any]) -> CallToolResult:
             1: "RESTRICTED — data access is restricted",
             2: "DELETED — data marked as deleted",
         }
-        status_text = status_labels.get(
-            record.status.value, f"UNKNOWN ({_gw(record.status.value, 20)})"
-        )
+        status_value = record.status.value
+        try:
+            status_text = status_labels.get(status_value)
+        except TypeError:  # an unhashable value is not a known status
+            status_text = None
+        if status_text is None:
+            status_text = f"UNKNOWN ({_gw(status_value, 20)})"
 
         response_text = f"⛓️  Provenance Record\n\n"
         response_text += f"   Swarm Hash: {clean_hash}\n"
@@ -6198,7 +6202,8 @@ async def handle_set_storage_ref(arguments: Dict[str, Any]) -> CallToolResult:
             response_text = f"⛓️  Storage reference already set\n\n"
             response_text += f"   Data Hash: {e.data_hash}"
             if e.existing_storage_ref:
-                response_text += f"\n   Existing Ref: {e.existing_storage_ref}"
+                existing = _chain_hash(e.existing_storage_ref)
+                response_text += f"\n   Existing Ref: {existing}"
             response_text += (
                 "\n\n   Storage references are set-once and cannot be changed."
             )

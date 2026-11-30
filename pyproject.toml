@@ -93,7 +93,6 @@ addopts = "-v --tb=short --strict-markers --strict-config"
 asyncio_mode = "auto"
 markers = [
     "integration: marks tests as integration tests requiring external services",
-    "security: marks tests as security-focused",
     "performance: marks tests as performance-focused",
     "regression: marks tests as regression tests",
     "smoke: marks tests as smoke tests for quick validation",

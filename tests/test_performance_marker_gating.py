@@ -18,6 +18,9 @@ REPO_ROOT = TESTS_DIR.parent
 REGRESSION_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "regression_tests.yml"
 REGRESSION_RUNNER = REPO_ROOT / "run_regression_tests.py"
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
+README = REPO_ROOT / "README.md"
+CLAUDE_DOC = REPO_ROOT / "CLAUDE.md"
+PYPROJECT = REPO_ROOT / "pyproject.toml"
 TESTING_DOC = REPO_ROOT / "TESTING.md"
 CLOCK_CALLS = {
     "time",
@@ -278,18 +281,44 @@ def _marker_names(expression):
     return set(re.findall(r"[A-Za-z_]\w*", expression)) - {"and", "or", "not"}
 
 
+def _workflow_files(directory):
+    return sorted([*directory.glob("*.yml"), *directory.glob("*.yaml")])
+
+
+def _text_markers(text):
+    """Marker names in the pytest -m expressions of a shell or YAML text.
+
+    Joins backslash-continued lines first, so a -m on a continuation line
+    of a pytest command is read too.
+    """
+    names = set()
+    for line in re.sub(r"\\\n", " ", text).splitlines():
+        if "pytest" not in line:
+            continue
+        for match in re.finditer(r"""-m\s+(?:"([^"]*)"|'([^']*)'|(\S+))""", line):
+            expr = next(g for g in match.groups() if g is not None)
+            # Skip "python -m pytest": that -m names a module.
+            if expr != "pytest":
+                names |= _marker_names(expr)
+    return names
+
+
+def _registered_markers():
+    """Marker names registered in pyproject.toml (pytest ini_options)."""
+    text = PYPROJECT.read_text()
+    block = text[text.index("markers = [") :]
+    block = block[: block.index("]")]
+    return set(re.findall(r'^\s*"(\w+):', block, re.MULTILINE))
+
+
 def _selected_markers():
-    """Marker names in the -m expressions of CI, the runner and TESTING.md."""
+    """Marker names in the -m expressions of CI, the runner and the docs."""
     found = {}
-    for path in [*sorted(WORKFLOWS_DIR.glob("*.yml")), TESTING_DOC]:
-        for line in path.read_text().splitlines():
-            if "pytest" not in line:
-                continue
-            for match in re.finditer(r"""-m\s+(?:"([^"]*)"|'([^']*)'|(\S+))""", line):
-                expr = next(g for g in match.groups() if g is not None)
-                # Skip "python -m pytest": that -m names a module.
-                if expr != "pytest":
-                    found.setdefault(path.name, set()).update(_marker_names(expr))
+    docs = [TESTING_DOC, README, CLAUDE_DOC]
+    for path in [*_workflow_files(WORKFLOWS_DIR), *docs]:
+        names = _text_markers(path.read_text())
+        if names:
+            found.setdefault(path.name, set()).update(names)
     for node in ast.walk(ast.parse(REGRESSION_RUNNER.read_text())):
         if not isinstance(node, ast.List):
             continue
@@ -304,8 +333,8 @@ def _selected_markers():
 
 
 def test_ci_selects_only_markers_that_tests_use():
-    """No CI step, runner command or TESTING.md example selects a marker
-    that no test carries.
+    """No CI step, runner command or documented example (TESTING.md,
+    README.md, CLAUDE.md) selects a marker that no test carries.
 
     Such a command selects no tests, or all of them, and still passes (#256
     removed the only ``slow`` test together with the step that ran it, and
@@ -342,3 +371,40 @@ def test_no_test_carries_the_slow_marker():
     used = _markers_used_by_tests()
     assert "performance" in used
     assert "slow" not in used
+
+
+@pytest.mark.parametrize(
+    "text, names",
+    [
+        ('run: pytest -m "not docker"\n', {"docker"}),
+        (
+            'run: |\n  pytest tests/x.py -v \\\n    -m "slow" --run-performance\n',
+            {"slow"},
+        ),
+        ("pytest tests/x.py \\\n  --tb=short \\\n  -m slow\n", {"slow"}),
+        ("python -m pytest tests/x.py\n", set()),
+        ("python -m pip install -e .\n", set()),
+    ],
+)
+def test_text_markers_reads_continued_lines(text, names):
+    assert _text_markers(text) == names
+
+
+def test_workflow_files_include_yml_and_yaml(tmp_path):
+    for name in ("a.yml", "b.yaml", "c.txt"):
+        (tmp_path / name).write_text("")
+    assert [p.name for p in _workflow_files(tmp_path)] == ["a.yml", "b.yaml"]
+
+
+def test_docs_are_scanned_for_marker_selections():
+    selected = _selected_markers()
+    for doc in (README, CLAUDE_DOC):
+        assert "docker" in selected.get(doc.name, set()), selected
+
+
+def test_registered_markers_are_used_by_tests():
+    """A registered marker that no test carries selects nothing (#256)."""
+    registered = _registered_markers()
+    assert {"performance", "integration", "docker"} <= registered
+    assert "security" not in registered
+    assert "slow" not in registered

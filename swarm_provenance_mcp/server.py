@@ -404,8 +404,9 @@ This software is in beta and provided as-is, without warranties of any kind. On-
 PAYMENT MODEL:
 This server uses the free tier by default (rate limit: 3 write requests/minute, reads unlimited). Paid x402 support is not yet integrated.
 For paid use, run a similar operation from start to end with the Swarm \
-Provenance CLI (swarm-prov-upload --x402) or the TypeScript SDK \
-(@datafund/swarm-provenance) instead of this server.
+Provenance CLI (swarm-prov-upload) or the TypeScript SDK \
+(@datafund/swarm-provenance) instead of this server. The 402 result gives \
+the full command, including --gateway-url.
 
 STAMP OWNERSHIP:
 - purchase_stamp creates public stamps (accessMode: "shared"). Any gateway user can upload to them, so utilization is unpredictable. Suitable for testing and small workloads.

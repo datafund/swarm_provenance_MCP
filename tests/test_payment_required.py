@@ -1134,9 +1134,15 @@ class TestPaidElsewherePointer279:
 
     def test_mcp_instructions_mention_paid_cli_sdk(self):
         instructions = server_module.MCP_INSTRUCTIONS
-        assert "swarm-prov-upload --x402" in instructions
-        # A full command would need --gateway-url; the instructions name none.
+        assert "Provenance CLI (swarm-prov-upload)" in instructions
+        # A full command needs --gateway-url (the CLI's default gateway charges
+        # real USDC), so the instructions name none and defer to the 402 result.
+        assert "--x402" not in instructions
         assert "--x402 upload" not in instructions
+        assert (
+            "The 402 result gives the full command, including --gateway-url."
+            in instructions
+        )
         assert "@datafund/swarm-provenance" in instructions
         assert "Paid x402 support is not yet integrated." in instructions
 

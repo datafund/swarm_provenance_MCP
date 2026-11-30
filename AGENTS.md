@@ -19,7 +19,7 @@ Safe defaults:
 Install the development dependencies, then run these before you propose a change:
 
 ```bash
-pip install -e .[dev]
+pip install -e ".[dev]"
 pytest -m "not integration and not docker"
 black --check swarm_provenance_mcp/
 ruff check swarm_provenance_mcp/

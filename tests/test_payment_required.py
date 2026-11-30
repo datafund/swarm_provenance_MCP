@@ -8,6 +8,7 @@ gateway-specific bodies without ``accepts``.
 
 import base64
 import json
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -986,6 +987,28 @@ async def _tool_402_result(tool, mock_kwargs):
         return await handle_extend_stamp({"stamp_id": STAMP_ID, "duration_hours": 25})
 
 
+# The sentence the #279 line follows, and that line for each paid tool.
+NOT_SUPPORTED = (
+    "Paid x402 access is not supported by this server yet, so it cannot pay "
+    "for this request.\n"
+)
+_UPLOAD_ELSEWHERE_279 = (
+    "For paid use, run a similar operation from start to end with the Swarm "
+    "Provenance CLI or SDK instead of this server: CLI swarm-prov-upload "
+    "--x402 upload --file <path> (it buys a stamp and uploads), or SDK "
+    "@datafund/swarm-provenance (ProvenanceClient with the payment option).\n"
+)
+PAID_ELSEWHERE_279 = {
+    "purchase_stamp": _UPLOAD_ELSEWHERE_279,
+    "upload_data": _UPLOAD_ELSEWHERE_279,
+    "extend_stamp": (
+        "For paid use, extend the stamp with the Swarm Provenance CLI instead "
+        "of this server: swarm-prov-upload --gateway-url <gateway URL> --x402 "
+        "stamps extend <stamp_id>.\n"
+    ),
+}
+
+
 class TestGoldenV1Payment402:
     @pytest.mark.parametrize("tool", ["purchase_stamp", "upload_data", "extend_stamp"])
     @pytest.mark.parametrize("shape", sorted(V1_402_SHAPES))
@@ -994,11 +1017,126 @@ class TestGoldenV1Payment402:
         monkeypatch.setattr(server_module.settings, "payment_mode", "free")
         result = await _tool_402_result(tool, V1_402_SHAPES[shape])
         assert result.isError is True
-        assert [c.text for c in result.content] == [
-            GOLDEN_V1_402[shape].format(action=tool)
-        ]
+        # #279 adds one line, the paid alternative; the rest stays byte for byte.
+        expected = GOLDEN_V1_402[shape].format(action=tool).replace(
+            NOT_SUPPORTED, NOT_SUPPORTED + PAID_ELSEWHERE_279[tool], 1
+        )
+        assert expected != GOLDEN_V1_402[shape].format(action=tool)
+        assert [c.text for c in result.content] == [expected]
 
     @pytest.mark.parametrize("shape", sorted(V1_402_SHAPES))
     def test_error_message_is_unchanged(self, client, shape):
         err = _purchase_error(client, **V1_402_SHAPES[shape])
         assert str(err) == GOLDEN_V1_402_ERROR[shape]
+
+
+PAID_TOOLS = ["purchase_stamp", "upload_data", "extend_stamp"]
+
+
+def _pointer_line(text):
+    """The line right after the "not supported" sentence."""
+    head, sep, rest = text.partition(NOT_SUPPORTED)
+    assert sep, "the not-supported sentence is missing"
+    return rest.split("\n", 1)[0]
+
+
+class TestPaidElsewherePointer279:
+    """#279: on a 402, point to the CLI or SDK for paid use."""
+
+    @pytest.mark.parametrize("tool", PAID_TOOLS)
+    def test_402_points_to_cli_for_each_action(self, tool):
+        line = _pointer_line(format_payment_required(_info(), tool))
+        assert "swarm-prov-upload" in line
+        assert "--x402" in line
+        sub = "stamps extend <stamp_id>" if tool == "extend_stamp" else "upload --file"
+        assert sub in line
+
+    @pytest.mark.parametrize("tool", ["purchase_stamp", "upload_data"])
+    def test_sdk_pointer_where_sdk_can_do_it(self, tool):
+        line = _pointer_line(format_payment_required(_info(), tool))
+        assert "@datafund/swarm-provenance" in line
+        assert "ProvenanceClient" in line
+
+    def test_no_sdk_pointer_for_extend(self):
+        # The SDK client has no method that extends a stamp.
+        line = _pointer_line(format_payment_required(_info(), "extend_stamp"))
+        assert "SDK" not in line
+        assert "@datafund" not in line
+
+    @pytest.mark.parametrize("tool", PAID_TOOLS)
+    def test_pointer_frames_a_similar_operation(self, tool):
+        line = _pointer_line(format_payment_required(_info(), tool))
+        assert line.startswith("For paid use, ")
+        assert "instead of this server" in line
+        if tool != "extend_stamp":
+            assert "similar operation from start to end" in line
+
+    @pytest.mark.parametrize("tool", PAID_TOOLS)
+    def test_never_buy_elsewhere_then_upload_here(self, tool):
+        text = format_payment_required(_info(), tool)
+        line = _pointer_line(text)
+        low = line.lower()
+        # No hand-off back to this server's tools after paying elsewhere.
+        for tool_name in PAID_TOOLS:
+            assert tool_name not in line
+        for phrase in ("then upload", "then use", "and then", "with this server"):
+            assert phrase not in low
+        assert "_next:" not in text
+
+    @pytest.mark.parametrize("tool", PAID_TOOLS)
+    def test_pointer_independent_of_payment_mode(self, tool):
+        with patch.object(server_module.settings, "payment_mode", "free"):
+            free = _pointer_line(format_payment_required(_info(), tool))
+        with patch.object(server_module.settings, "payment_mode", ""):
+            empty = _pointer_line(format_payment_required(_info(), tool))
+        assert free == empty == PAID_ELSEWHERE_279[tool].rstrip("\n")
+
+    @pytest.mark.parametrize("tool", PAID_TOOLS)
+    def test_options_unchanged_and_no_payment_inside(self, tool):
+        text = format_payment_required(_info(), tool)
+        assert "1. Ask the gateway operator which access options exist" in text
+        assert "2. Use a different gateway" in text
+        assert "\nRetrying without one of these changes will not help." in text
+        assert "X-PAYMENT" not in text
+        assert "allowlist" not in text.lower()
+
+    def test_mcp_instructions_mention_paid_cli_sdk(self):
+        instructions = server_module.MCP_INSTRUCTIONS
+        assert "swarm-prov-upload --x402" in instructions
+        assert "@datafund/swarm-provenance" in instructions
+        assert "Paid x402 support is not yet integrated." in instructions
+
+
+_REPO = Path(__file__).resolve().parents[1]
+
+
+class TestPaidElsewhereDocs279:
+    def test_readme_states_payment_limitation_near_top(self):
+        readme = (_REPO / "README.md").read_text(encoding="utf-8")
+        top = readme.split("\n## Overview", 1)[0]
+        assert "cannot pay x402 requests" in top
+        assert "swarm-prov-upload --x402" in top
+        assert "@datafund/swarm-provenance" in top
+
+    def test_readme_402_section_names_the_pointer(self):
+        readme = (_REPO / "README.md").read_text(encoding="utf-8")
+        section = readme.split("- **Payment required (HTTP 402)**", 1)[1]
+        section = section.split("\n\n", 1)[0]
+        assert "--x402 stamps extend <stamp_id>" in section
+        assert "swarm-prov-upload --x402 upload --file" in section
+        assert "@datafund/swarm-provenance" in section
+
+    def test_skills_has_a_402_row(self):
+        skills = (_REPO / "swarm_provenance_mcp" / "SKILLS.md").read_text(
+            encoding="utf-8"
+        )
+        rows = [r for r in skills.splitlines() if r.startswith('| "Payment required"')]
+        assert len(rows) == 1
+        assert "swarm-prov-upload --x402" in rows[0]
+        assert "stamps extend" in rows[0]
+
+    def test_registry_payment_mode_says_server_cannot_pay(self):
+        text = (_REPO / "docker" / "mcp-registry" / "server.yaml").read_text(
+            encoding="utf-8"
+        )
+        assert "cannot pay x402 requests" in text

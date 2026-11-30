@@ -31,6 +31,10 @@ env:
     description: "Gateway payment tier (free = rate-limited free tier, 3 write req/min)"
     default: "free"
     required: false
+  MAX_STAMP_DURATION_HOURS:
+    description: "Maximum duration_hours accepted by purchase_stamp and extend_stamp (minimum 24)"
+    default: "8760"
+    required: false
   CHAIN_ENABLED:
     description: "Enable the 10 on-chain provenance tools (anchor_hash, verify_hash and others)"
     default: "false"

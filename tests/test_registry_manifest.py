@@ -114,26 +114,34 @@ def _server_yaml_env():
     return entries
 
 
-def _chain_env_names():
-    """The environment variable of each setting the chain features read."""
+# Settings fields that are not user settings, so server.yaml leaves them out.
+NOT_IN_SERVER_YAML = {
+    # Identifies the server in the MCP handshake and the User-Agent header.
+    "MCP_SERVER_NAME",
+    # The server's version, set by the release, not by the user.
+    "MCP_SERVER_VERSION",
+}
+
+
+def _settings_env_names():
+    """The environment variable of each Settings field (the first alias)."""
     names = set()
     for field_name, field in type(settings).model_fields.items():
-        chain = field_name.startswith("chain_")
-        if not (chain or field_name == "provenance_wallet_key"):
-            continue
-        alias = field.validation_alias
-        choices = getattr(alias, "choices", None)
+        choices = getattr(field.validation_alias, "choices", None)
         names.add(choices[0] if choices else field_name.upper())
     return names
 
 
-def test_server_yaml_declares_the_chain_settings():
+def test_server_yaml_declares_every_setting():
     env = _server_yaml_env()
-    names = _chain_env_names()
+    names = _settings_env_names()
 
-    assert "CHAIN_ENABLED" in names and "PROVENANCE_WALLET_KEY" in names
-    missing = sorted(names - set(env))
+    assert {"CHAIN_ENABLED", "PROVENANCE_WALLET_KEY"} <= names
+    assert NOT_IN_SERVER_YAML <= names, "an exclusion is no longer a setting"
+    missing = sorted(names - NOT_IN_SERVER_YAML - set(env))
     assert not missing, f"read by the server, not in server.yaml: {missing}"
+    unknown = sorted(set(env) - names)
+    assert not unknown, f"in server.yaml, not read by the server: {unknown}"
 
 
 def test_server_yaml_marks_the_wallet_key_secret_with_no_value():

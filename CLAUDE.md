@@ -183,7 +183,7 @@ Read from the process environment, then an env file. The env file is never taken
 - `MAX_STAMP_DURATION_HOURS`: Maximum `duration_hours` for `purchase_stamp` / `extend_stamp` (default: `8760`)
 
 ### Settings Management
-The `config.py` module uses Pydantic Settings for type-safe configuration with automatic environment variable loading and validation. `load_settings()` turns a refused setting into `ConfigurationError`, whose message names each variable and its rule but never the value (a URL can carry credentials), and start-up ends with that one line instead of a pydantic traceback.
+The `config.py` module uses Pydantic Settings for type-safe configuration with automatic environment variable loading and validation. `load_settings()` turns a refused setting into `ConfigurationError`, whose message names each variable and its rule but never the value (a URL can carry credentials), and start-up ends with that one line instead of a pydantic traceback. For a setting that can hold a secret (`SWARM_GATEWAY_URL`, `CHAIN_RPC_URL`, `CHAIN_RPC_URLS`, `PROVENANCE_WALLET_KEY`; `SECRET_SETTING_RULES` in `config.py`), the rule text comes from `config.py` only, never from pydantic's message or context, which can quote the value. Other settings keep pydantic's rule text. These four settings are left out of `repr(settings)`. `ConfigurationError` and the start-up `SystemExit` are raised outside the `except` block, so pydantic's error, whose repr quotes the value, is not in their `__context__`. The chain start-up and contract re-check log lines mask every configured and in-use RPC URL, also one without a scheme, through `_rpc_log_text`, which uses `_mask_rpc_text` like the tool results (`tests/test_startup_secret_errors.py`).
 
 ## Development Patterns
 

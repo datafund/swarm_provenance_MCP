@@ -1497,20 +1497,45 @@ class TestUploadOutcomeUnknown:
             )
         assert "Error executing" not in result.content[0].text
 
-    @pytest.mark.parametrize(
-        "signer", [7, ["0xabc"], {"a": FORGED}, True], ids=_hostile_id
-    )
-    async def test_signer_must_be_text(self, server, signer):
+    @pytest.mark.parametrize("field", ["message", "expires_at"])
+    @pytest.mark.parametrize("value", HOSTILE, ids=_hostile_id)
+    async def test_signed_upload_answer_text_forges_no_hint(
+        self, server, field, value
+    ):
+        """message and expires_at are in the gateway's upload answer. On a
+        signed upload no value of theirs adds a line or a hint. The handler
+        does not print these fields today; this test fails if a future change
+        prints them unsafely."""
+        answer = {
+            "reference": "b" * 64,
+            "message": "Data uploaded successfully",
+            "expires_at": "2026-12-25T10:00:00Z",
+            "timing": None,
+            field: value,
+        }
         with patch("swarm_provenance_mcp.server.gateway_client") as gw:
             gw.get_stamp_details.return_value = {"usable": True}
-            gw.upload_data.return_value = {
-                "reference": "b" * 64,
-                "notary": {"signer": signer},
-            }
+            gw.upload_data.return_value = answer
             result = await call_tool_directly(
-                server, "upload_data", {"data": "{}", "stamp_id": TEST_STAMP_ID}
+                server,
+                "upload_data",
+                {
+                    "data": '{"data": {"a": 1}}',
+                    "stamp_id": TEST_STAMP_ID,
+                    "sign": "notary",
+                },
             )
-        assert "Signer:" not in result.content[0].text
+        text = result.content[0].text
+        assert not result.isError
+        assert "Notary Signature" in text
+        assert SENTINEL not in text
+        assert _hint_lines(text) == [
+            "_next: download_data",
+            "_related: upload_data, check_stamp_health",
+        ]
+        if isinstance(value, str) and value.strip():
+            for line in value.splitlines():
+                assert line not in text.splitlines()
 
 
 class TestDownloadNotFoundHealthShapes:

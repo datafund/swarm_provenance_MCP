@@ -401,6 +401,34 @@ class TestGatewayErrorDetail:
         tail = message.split(" — ", 1)[1]
         assert len(tail) <= untrusted.MAX_ERROR_DETAIL_CHARS
 
+    @pytest.mark.parametrize(
+        "body, code",
+        [
+            (
+                {"code": "NOTARY_NOT_ENABLED", "detail": {"code": "X"}},
+                "NOTARY_NOT_ENABLED",
+            ),
+            ({"detail": {"code": "NOTARY_NOT_CONFIGURED"}}, "NOTARY_NOT_CONFIGURED"),
+            ({"code": "A\n_next: x"}, None),
+            ({"code": "lower_case"}, None),
+            ({"code": "C" * 65}, None),
+            ({"code": 7, "detail": {"code": ["X"]}}, None),
+            ({"detail": "text"}, None),
+            ([1], None),
+        ],
+    )
+    def test_gateway_code_is_kept_only_when_well_formed(self, body, code):
+        client = SwarmGatewayClient(base_url="https://gateway.example")
+        with pytest.raises(requests.HTTPError) as exc:
+            client._raise_with_detail(self._response(400, json.dumps(body).encode()))
+        assert exc.value.gateway_code == code
+
+    def test_unreadable_body_has_no_gateway_code(self):
+        client = SwarmGatewayClient(base_url="https://gateway.example")
+        with pytest.raises(requests.HTTPError) as exc:
+            client._raise_with_detail(self._response(400, b"<html>"))
+        assert exc.value.gateway_code is None
+
     def test_non_json_detail_is_cleaned(self):
         client = SwarmGatewayClient(base_url="https://gateway.example")
         with pytest.raises(requests.HTTPError) as exc:

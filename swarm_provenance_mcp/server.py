@@ -3538,6 +3538,10 @@ def _upload_outcome_unknown(
     )
 
 
+# Gateway error codes for a signed upload when the notary is off.
+_NOTARY_OFF_CODES = ("NOTARY_NOT_ENABLED", "NOTARY_NOT_CONFIGURED")
+
+
 async def handle_upload_data(arguments: Dict[str, Any]) -> CallToolResult:
     """Handle data upload requests."""
     try:
@@ -3642,22 +3646,30 @@ async def handle_upload_data(arguments: Dict[str, Any]) -> CallToolResult:
             response_text += f"   Content Type: {content_type}\n"
         response_text += f"   Stamp Used: `{clean_stamp_id}`\n"
         if sign:
-            response_text += f"   Signing: {sign}\n"
+            response_text += f"   Signing: {sign} (requested)\n"
         response_text += f"\n🔗 Retrieval Information:\n"
         response_text += f"   Reference Hash: `{reference}`\n"
         response_text += f"   💡 Copy this reference hash to download your data later using the 'download_data' tool."
 
-        # Surface notary signature details when present
-        notary_info = result.get("notary") or result.get("signature")
-        if notary_info and isinstance(notary_info, dict):
-            signer = notary_info.get("signer") or notary_info.get("signerAddress")
-            if isinstance(signer, str) and signer:
-                # A gateway field: printed on one line and capped.
-                response_text += f"\n\n🔐 Notary Signature:\n   Signer: {_gw(signer)}"
+        if sign:
+            # The gateway's upload answer has no signature fields (it is
+            # reference, message, expires_at and timing), so the result says
+            # what was requested and shows no signature details.
+            response_text += (
+                "\n\n🔐 Notary Signature:\n"
+                "   The gateway signs the document on upload and refuses the "
+                "upload if it cannot sign.\n"
+                "   Not confirmed by this tool: the gateway's answer has no "
+                "signature details. To check, read the signatures entry of "
+                "the stored document (download_data returns it) and compare "
+                "its signer with the address that get_notary_info returns."
+            )
 
         # Add validation warning if applicable
         if stamp_validation_failed:
-            response_text += f"\nNote: {validation_error_msg}"
+            # After the signature block, the note is a paragraph of its own.
+            separator = "\n\n" if sign else "\n"
+            response_text += f"{separator}Note: {validation_error_msg}"
 
         response_text += _format_hints(
             "download_data", ["upload_data", "check_stamp_health"]
@@ -3684,6 +3696,10 @@ async def handle_upload_data(arguments: Dict[str, Any]) -> CallToolResult:
     except RequestException as e:
         error_msg = _gateway_error_text(f"Failed to upload data: {_exc_text(e)}", e)
         logger.error(error_msg)
+        next_tool = _recovery_hint(e)
+        if sign and getattr(e, "gateway_code", None) in _NOTARY_OFF_CODES:
+            # get_notary_info reports whether the gateway's notary is on.
+            next_tool = "get_notary_info"
         return CallToolResult(
             content=[
                 TextContent(
@@ -3691,7 +3707,7 @@ async def handle_upload_data(arguments: Dict[str, Any]) -> CallToolResult:
                     text=_format_error(
                         error_msg,
                         retryable=_is_retryable_error(e),
-                        next_tool=_recovery_hint(e),
+                        next_tool=next_tool,
                     ),
                 )
             ],

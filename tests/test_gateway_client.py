@@ -196,10 +196,12 @@ class TestSwarmGatewayClient:
         """Test that notary sign upload includes ?sign=notary query param."""
         with requests_mock.Mocker() as m:
             stamp_id = "a" * 64
-            signer_address = "0xabcdef1234567890abcdef1234567890abcdef12"
+            # The gateway's answer to a signed upload has no signature fields.
             expected_response = {
                 "reference": "c" * 64,
-                "notary": {"signer": signer_address},
+                "message": "Data uploaded successfully",
+                "expires_at": None,
+                "timing": None,
             }
             m.post(f"{self.base_url}/api/v1/data/", json=expected_response)
 

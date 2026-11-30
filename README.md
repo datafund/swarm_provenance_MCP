@@ -55,7 +55,7 @@ This MCP server is specifically designed for provenance data use cases, leveragi
 1. Clone the repository:
 ```bash
 git clone https://github.com/datafund/swarm_provenance_MCP.git
-cd swarm_provenance_mcp
+cd swarm_provenance_MCP
 ```
 
 2. Create and activate a virtual environment:
@@ -164,7 +164,7 @@ When chain is enabled, additional tools become available: `chain_balance`, `chai
 ### Upgrading from a `.env` in the repository
 
 Earlier versions read `.env` from the working directory, so the old setup was
-`cp .env.example .env` in the repository plus `"cwd": "/path/to/swarm_provenance_mcp"`
+`cp .env.example .env` in the repository plus `"cwd": "/path/to/swarm_provenance_MCP"`
 in `claude_desktop_config.json`. That file is no longer read: after upgrading, the server
 starts with the defaults (no wallet, `CHAIN_ENABLED=false`) and only logs a warning.
 
@@ -306,7 +306,7 @@ Upload data to the Swarm network with stamp validation.
 - 400 `INVALID_DOCUMENT_FORMAT` when `data` is not valid UTF-8 JSON, is not a JSON object with a `data` field, or has a `signatures` field that is not an array.
 - 400 `NOTARY_NOT_ENABLED` or `NOTARY_NOT_CONFIGURED` when the notary is off.
 
-The gateway stores the signed document as `application/json`, whatever `content_type` you send. The result reports the input size as "before signing", because the stored document is larger.
+The gateway stores the signed document as `application/json`, whatever `content_type` you send. The result reports the input size as "before signing", because the stored document is larger. The gateway's upload answer has no signature details, so the result says that a notary signature was requested and that the tool did not confirm it. To check the signature, read the `signatures` entry of the stored document (`download_data` returns it) and compare its `signer` with the address that `get_notary_info` returns.
 
 #### `download_data`
 Download data from the Swarm network using a reference hash.
@@ -776,7 +776,7 @@ Add to your `claude_desktop_config.json`:
 git clone https://github.com/datafund/swarm_provenance_MCP.git
 
 # Navigate to the project directory
-cd swarm_provenance_mcp
+cd swarm_provenance_MCP
 
 # Create and activate virtual environment
 python3 -m venv venv
@@ -793,30 +793,32 @@ cp .env.example ~/.config/swarm-provenance-mcp/.env
 
 3. **Configure MCP Server**: Add to Claude Desktop's configuration file:
 
-**macOS/Linux** (`~/Library/Application Support/Claude/claude_desktop_config.json`):
+**macOS** (`~/Library/Application Support/Claude/claude_desktop_config.json`):
 ```json
 {
   "mcpServers": {
     "swarm-provenance": {
-      "command": "/path/to/swarm_provenance_mcp/run.sh"
+      "command": "/path/to/swarm_provenance_MCP/run.sh"
     }
   }
 }
 ```
+
+**Linux**: the macOS path above does not exist on Linux. Use the same `command` in the configuration file of your MCP client.
 
 **Windows** (`%APPDATA%\Claude\claude_desktop_config.json`):
 ```json
 {
   "mcpServers": {
     "swarm-provenance": {
-      "command": "C:\\path\\to\\swarm_provenance_mcp\\venv\\Scripts\\python.exe",
+      "command": "C:\\path\\to\\swarm_provenance_MCP\\venv\\Scripts\\python.exe",
       "args": ["-m", "swarm_provenance_mcp.server"]
     }
   }
 }
 ```
 
-*Note: Replace `/path/to/swarm_provenance_mcp` with the actual path where you cloned the repository.*
+*Note: Replace `/path/to/swarm_provenance_MCP` with the actual path where you cloned the repository.*
 
 The `run.sh` launcher (macOS/Linux) starts the server from the repo's venv, with the repo as working directory. The working directory does not affect configuration: settings come from the env file described above, and a `.env` in the repository is no longer read (see [Upgrading from a `.env` in the repository](#upgrading-from-a-env-in-the-repository); the server logs a warning if it finds one). If the venv stops working — typically after moving or renaming the repo directory — it rebuilds it automatically. Make it executable once with `chmod +x run.sh`.
 
@@ -832,7 +834,7 @@ To enable blockchain anchoring, add an `"env"` block to the config. You can use 
 {
   "mcpServers": {
     "swarm-provenance": {
-      "command": "/path/to/swarm_provenance_mcp/run.sh",
+      "command": "/path/to/swarm_provenance_MCP/run.sh",
       "env": {
         "CHAIN_ENABLED": "true",
         "PROVENANCE_WALLET_KEY": "0x...your_private_key_here..."

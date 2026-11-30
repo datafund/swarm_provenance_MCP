@@ -998,8 +998,8 @@ _UPLOAD_ELSEWHERE_279 = (
     "--gateway-url <gateway URL> --x402 upload --file <path> (it buys a stamp "
     "and uploads; set the network and wallet as its docs/x402-setup.md says), "
     "or SDK @datafund/swarm-provenance (ProvenanceClient with gatewayUrl set "
-    "to <gateway URL> and the payment option; set payment.network as its "
-    "README says).\n"
+    "to <gateway URL> and the payment option; set the payment network to the "
+    "gateway's network (its format depends on the SDK version)).\n"
 )
 PAID_ELSEWHERE_279 = {
     "purchase_stamp": _UPLOAD_ELSEWHERE_279,
@@ -1065,7 +1065,11 @@ class TestPaidElsewherePointer279:
         assert "ProvenanceClient" in line
         # The same gateway that sent the 402, not the SDK's default (#285).
         assert "gatewayUrl set to <gateway URL>" in line
-        assert "set payment.network as its README says" in line
+        # Its format differs between SDK releases (#285 round 3).
+        assert "set the payment network to the gateway's network" in line
+        assert "(its format depends on the SDK version)" in line
+        assert "payment.network" not in line
+        assert "README" not in line
 
     def test_no_sdk_pointer_for_extend(self):
         # The SDK client has no method that extends a stamp.
@@ -1130,7 +1134,9 @@ class TestPaidElsewhereDocs279:
         assert "swarm-prov-upload --x402" in top
         assert "@datafund/swarm-provenance" in top
         assert "`gatewayUrl`" in top
-        assert "`payment.network`" in top
+        assert "differs between SDK releases" in top
+        assert "README of the installed version" in top
+        assert "#x402-payment-mode" not in top
 
     def test_readme_402_section_names_the_pointer(self):
         readme = (_REPO / "README.md").read_text(encoding="utf-8")
@@ -1141,7 +1147,8 @@ class TestPaidElsewhereDocs279:
         assert cli + "upload --file <path>" in section
         assert "docs/x402-setup.md" in section
         assert "`gatewayUrl` set to `<gateway URL>`" in section
-        assert "`payment.network`" in section
+        assert "differs between SDK releases" in section
+        assert "README of the installed version" in section
         assert "@datafund/swarm-provenance" in section
 
     def test_skills_has_a_402_row(self):
@@ -1155,7 +1162,8 @@ class TestPaidElsewhereDocs279:
         assert cli + "stamps extend <stamp_id>" in rows[0]
         assert "docs/x402-setup.md" in rows[0]
         assert "`gatewayUrl` set to `<gateway URL>`" in rows[0]
-        assert "`payment.network`" in rows[0]
+        assert "differs between SDK releases" in rows[0]
+        assert "`payment.network`" not in rows[0]
         # Every full CLI command in the row names the gateway.
         assert "swarm-prov-upload --x402 upload" not in rows[0]
 

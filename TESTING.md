@@ -67,9 +67,9 @@ python run_regression_tests.py --full
 # Schema compliance
 pytest tests/test_schema_compliance.py -v
 
-# Performance (fast tests only; --run-performance is required, or the
-# timing tests are skipped)
-pytest tests/test_performance_regression.py -m "not slow" --run-performance -v
+# Performance (--run-performance is required, or the timing tests are
+# skipped)
+pytest tests/test_performance_regression.py --run-performance -v
 
 # Security tests
 pytest tests/test_security_safety.py -v
@@ -111,9 +111,6 @@ python scripts/mcp_stdio_smoke.py -- docker run -i --rm swarm-provenance-mcp
 Use pytest markers to run specific test categories:
 
 ```bash
-# Fast tests only
-pytest -m "not slow"
-
 # Integration tests only (skipped unless --run-integration is given;
 # point them at a local gateway, never production)
 SWARM_TEST_GATEWAY_URL=http://localhost:8000 pytest -m integration --run-integration

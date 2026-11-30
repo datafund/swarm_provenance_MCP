@@ -5,6 +5,7 @@ Timing assertions depend on machine load, so tests that make them carry the
 """
 
 import ast
+import re
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ PERF_MODULE = TESTS_DIR / "test_performance_regression.py"
 REPO_ROOT = TESTS_DIR.parent
 REGRESSION_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "regression_tests.yml"
 REGRESSION_RUNNER = REPO_ROOT / "run_regression_tests.py"
+WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 TESTING_DOC = REPO_ROOT / "TESTING.md"
 CLOCK_CALLS = {
     "time",
@@ -156,8 +158,8 @@ def test_every_wall_clock_test_is_marked_performance():
     timed = [
         f for f in _test_functions(tree) if _reads_clock(f, modules, functions)
     ]
-    # Guard the check itself: the module has seven wall-clock tests today.
-    assert len(timed) >= 7
+    # Guard the check itself: the module has six wall-clock tests today.
+    assert len(timed) >= 6
     unmarked = [f.name for f in timed if not _has_performance_marker(f)]
     assert unmarked == [], f"wall-clock tests without the performance marker: {unmarked}"
 
@@ -169,13 +171,13 @@ def test_performance_job_passes_run_performance():
         for line in text.splitlines()
         if "test_performance_regression.py" in line
     ]
-    assert len(runs) == 2, runs
+    assert len(runs) == 1, runs
     for line in runs:
         assert "--run-performance" in line, line
 
 
 def test_regression_runner_passes_run_performance():
-    """Both run_regression_tests.py commands for the module pass the flag.
+    """The run_regression_tests.py command for the module passes the flag.
 
     Without it, every timing test is skipped and the runner reports success.
     """
@@ -190,7 +192,7 @@ def test_regression_runner_passes_run_performance():
             for e in node.elts
         )
     ]
-    assert len(commands) == 2, commands
+    assert len(commands) == 1, commands
     for command in commands:
         assert "--run-performance" in command, command
 
@@ -256,3 +258,81 @@ def test_clock_detector_finds_clock_reads(source):
 )
 def test_clock_detector_ignores_non_clock_calls(source):
     assert not _detects(source)
+
+
+def _markers_used_by_tests():
+    """Marker names that at least one test module applies."""
+    used = set()
+    for path in TESTS_DIR.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if (
+                isinstance(node, ast.Attribute)
+                and isinstance(node.value, ast.Attribute)
+                and node.value.attr == "mark"
+            ):
+                used.add(node.attr)
+    return used
+
+
+def _marker_names(expression):
+    return set(re.findall(r"[A-Za-z_]\w*", expression)) - {"and", "or", "not"}
+
+
+def _selected_markers():
+    """Marker names in the -m expressions of CI workflows and the runner."""
+    found = {}
+    for path in sorted(WORKFLOWS_DIR.glob("*.yml")):
+        for line in path.read_text().splitlines():
+            if "pytest" not in line:
+                continue
+            for match in re.finditer(r"""-m\s+(?:"([^"]*)"|'([^']*)'|(\S+))""", line):
+                expr = next(g for g in match.groups() if g is not None)
+                found.setdefault(path.name, set()).update(_marker_names(expr))
+    for node in ast.walk(ast.parse(REGRESSION_RUNNER.read_text())):
+        if not isinstance(node, ast.List):
+            continue
+        items = [e.value if isinstance(e, ast.Constant) else None for e in node.elts]
+        for flag, expr in zip(items, items[1:]):
+            # Skip "python -m pytest": that -m names a module, not markers.
+            if flag == "-m" and isinstance(expr, str) and expr != "pytest":
+                found.setdefault(REGRESSION_RUNNER.name, set()).update(
+                    _marker_names(expr)
+                )
+    return found
+
+
+def test_ci_selects_only_markers_that_tests_use():
+    """No CI step or runner command selects a marker that no test carries.
+
+    Such a step selects no tests, or all of them, and still passes (#256
+    removed the only ``slow`` test together with the step that ran it).
+    """
+    used = _markers_used_by_tests()
+    selected = _selected_markers()
+    # Guard the check itself: the workflows select docker today.
+    assert "docker" in set().union(*selected.values()), selected
+    unused = {
+        name: sorted(markers - used)
+        for name, markers in selected.items()
+        if markers - used
+    }
+    assert unused == {}, f"-m selects markers no test uses: {unused}"
+
+
+@pytest.mark.parametrize(
+    "expression, names",
+    [
+        ("slow", {"slow"}),
+        ("not slow", {"slow"}),
+        ("integration and not docker", {"integration", "docker"}),
+    ],
+)
+def test_marker_names_parses_expressions(expression, names):
+    assert _marker_names(expression) == names
+
+
+def test_no_test_carries_the_slow_marker():
+    """#256 removed the only slow test, so the marker is unregistered."""
+    used = _markers_used_by_tests()
+    assert "performance" in used
+    assert "slow" not in used

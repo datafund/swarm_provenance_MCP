@@ -67,9 +67,9 @@ python run_regression_tests.py --full
 # Schema compliance
 pytest tests/test_schema_compliance.py -v
 
-# Performance (fast tests only; --run-performance is required, or the
-# timing tests are skipped)
-pytest tests/test_performance_regression.py -m "not slow" --run-performance -v
+# Performance (--run-performance is required, or the timing tests are
+# skipped)
+pytest tests/test_performance_regression.py --run-performance -v
 
 # Security tests
 pytest tests/test_security_safety.py -v
@@ -127,15 +127,9 @@ python scripts/mcp_stdio_smoke.py -- docker run -i --rm swarm-provenance-mcp
 Use pytest markers to run specific test categories:
 
 ```bash
-# Fast tests only
-pytest -m "not slow"
-
 # Integration tests only (skipped unless --run-integration is given;
 # point them at a local gateway; to target production on purpose, see above)
 SWARM_TEST_GATEWAY_URL=http://localhost:8000 pytest -m integration --run-integration
-
-# Security tests only
-pytest -m security
 
 # Performance tests only (--run-performance is required, or they are skipped)
 pytest -m performance --run-performance
@@ -246,7 +240,6 @@ def test_input_validation(self):
 ### Automated Alerts
 
 Tests are configured to alert on:
-- Performance degradation > 50%
 - Security test failures
 - Schema compliance issues
 - Resource leak detection

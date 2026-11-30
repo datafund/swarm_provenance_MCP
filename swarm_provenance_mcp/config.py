@@ -20,6 +20,21 @@ CONFIG_DIR_NAME = "swarm-provenance-mcp"
 # rate-limited free tier), "" sends no header. The server cannot pay x402.
 PAYMENT_MODES = ("free", "")
 
+GATEWAY_URL_RULE = (
+    "SWARM_GATEWAY_URL must be an http:// or https:// URL with a host and, if "
+    "given, a numeric port"
+)
+
+# Settings whose value can hold a secret: a URL can carry credentials or an
+# API key, and the wallet key is one. Their refusal text is never taken from
+# pydantic, whose message or context can quote the value.
+SECRET_SETTING_RULES = {
+    "swarm_gateway_url": GATEWAY_URL_RULE,
+    "chain_rpc_url": None,
+    "chain_rpc_urls": None,
+    "provenance_wallet_key": None,
+}
+
 
 def is_loopback_host(host: Optional[str]) -> bool:
     """Whether ``host`` is localhost or a loopback address."""
@@ -48,6 +63,7 @@ class Settings(BaseSettings):
     # Swarm Gateway Configuration
     swarm_gateway_url: str = Field(
         default="https://provenance-gateway.datafund.io",
+        repr=False,
         description="URL of the swarm_connect FastAPI gateway",
     )
 
@@ -92,16 +108,19 @@ class Settings(BaseSettings):
 
     provenance_wallet_key: Optional[str] = Field(
         default=None,
+        repr=False,
         description="Private key for signing chain transactions (hex, with or without 0x)",
     )
 
     chain_rpc_url: Optional[str] = Field(
         default=None,
+        repr=False,
         description="Custom RPC endpoint URL (uses chain preset if not set)",
     )
 
     chain_rpc_urls: Optional[str] = Field(
         default=None,
+        repr=False,
         description="Comma-separated fallback RPC URLs, tried in order after CHAIN_RPC_URL",
     )
 
@@ -176,10 +195,7 @@ class Settings(BaseSettings):
         except ValueError:
             parts, host = None, None
         if parts is None or parts.scheme.lower() not in ("http", "https") or not host:
-            raise ValueError(
-                "SWARM_GATEWAY_URL must be an http:// or https:// URL with a host "
-                "and, if given, a numeric port"
-            )
+            raise ValueError(GATEWAY_URL_RULE)
         if is_plain_http_remote(value):
             logger.warning(
                 "SWARM_GATEWAY_URL uses plain http to %s: requests and uploads are "
@@ -354,6 +370,18 @@ def _error_items(error: ValidationError) -> list:
         return []
 
 
+def _secret_refusal(field: str, name: str) -> str:
+    """Refusal text for a setting that can hold a secret, from this module's
+    own rule text only."""
+    rule = SECRET_SETTING_RULES[field]
+    if rule:
+        return rule
+    return (
+        f"{name}: the value was refused. It is not shown because it can hold "
+        "a secret."
+    )
+
+
 def _refusal_message(error: ValidationError) -> str:
     """One line per refused setting: variable name and rule, without input."""
     lines = []
@@ -361,7 +389,11 @@ def _refusal_message(error: ValidationError) -> str:
         if not isinstance(item, dict):
             continue
         loc = item.get("loc")
-        name = str(loc[0]).upper() if isinstance(loc, (tuple, list)) and loc else "?"
+        field = str(loc[0]) if isinstance(loc, (tuple, list)) and loc else "?"
+        name = field.upper()
+        if field.lower() in SECRET_SETTING_RULES:
+            lines.append(_secret_refusal(field.lower(), name))
+            continue
         rule = str(item.get("msg", "invalid value"))
         rule = rule.removeprefix("Value error, ")
         lines.append(rule if rule.startswith(name) else f"{name}: {rule}")
@@ -374,15 +406,17 @@ def load_settings() -> Settings:
     """Build Settings from the process environment and the resolved env file.
 
     Raises:
-        ConfigurationError: A setting was refused (without pydantic's chained
-            error, which echoes the input value).
+        ConfigurationError: A setting was refused. It is raised after the
+            except block, so neither ``__cause__`` nor ``__context__`` holds
+            pydantic's error, whose repr quotes the input value.
     """
     env_file = resolve_env_file()
     _warn_if_cwd_env_ignored(env_file)
     try:
         return Settings(_env_file=env_file)
     except ValidationError as e:
-        raise ConfigurationError(_refusal_message(e)) from None
+        message = _refusal_message(e)
+    raise ConfigurationError(message) from None
 
 
 # Global settings instance. A refused setting ends start-up with a short
@@ -390,10 +424,14 @@ def load_settings() -> Settings:
 # point (importing the server is starting it). Library or test code that needs
 # to handle a refused setting should call load_settings() itself and catch
 # ConfigurationError.
+_refusal: Optional[str] = None
 try:
     settings = load_settings()
 except ConfigurationError as e:
-    raise SystemExit(f"swarm-provenance-mcp: {e}") from None
+    _refusal = f"swarm-provenance-mcp: {e}"
+if _refusal is not None:
+    # Raised outside the except block: no exception in its context chain.
+    raise SystemExit(_refusal) from None
 
 # Error text for write tools called without a wallet key.
 WALLET_KEY_HINT = wallet_key_hint()

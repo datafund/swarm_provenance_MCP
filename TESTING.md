@@ -131,7 +131,7 @@ Use pytest markers to run specific test categories:
 pytest -m "not slow"
 
 # Integration tests only (skipped unless --run-integration is given;
-# point them at a local gateway, never production)
+# point them at a local gateway; to target production on purpose, see above)
 SWARM_TEST_GATEWAY_URL=http://localhost:8000 pytest -m integration --run-integration
 
 # Security tests only

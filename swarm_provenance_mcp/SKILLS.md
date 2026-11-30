@@ -2,7 +2,7 @@
 
 A practical guide for AI agents and developers working with the Swarm Provenance MCP server. Covers concepts, workflows, critical rules, and error recovery for decentralized data provenance.
 
-> **Testnet notice:** On-chain features use Base Sepolia (testnet) by default. Testnet tokens have no monetary value and state may be reset. This software is in beta — no warranties provided.
+> **Testnet notice:** On-chain features use Base Sepolia (testnet) by default. Testnet tokens have no monetary value and state may be reset. This software is pre-release, with no warranties.
 
 ---
 
@@ -56,7 +56,7 @@ The wallet that anchored the original hash (or an authorized delegate) is the on
 ### 4. Stamps and gas are separate payment systems
 
 - **Stamps** (BZZ tokens) pay for Swarm storage — purchased via `purchase_stamp`
-- **Gas** (ETH) pays for blockchain transactions — needed for `anchor_hash` and `record_transform`
+- **Gas** (ETH) pays for blockchain transactions: `anchor_hash`, `record_transform`, `record_merge_transform` and `set_storage_ref` need it
 
 These are independent. Having stamps does not help with gas, and vice versa. Check both: `check_stamp_health` for stamps, `chain_balance` for ETH.
 
@@ -72,6 +72,24 @@ When `restrict_original=true` is passed to `record_transform`, the original data
 
 When a storage reference is attached to a data hash (via `anchor_hash` with `storage_ref` or `set_storage_ref`), it **cannot be changed or removed**. This creates an immutable bidirectional link between the content hash and its storage location. Verify the reference is correct before setting it.
 
+### 8. Get the user's approval before anything is spent
+
+These tools spend funds:
+
+| Tool | What it spends |
+|------|----------------|
+| `purchase_stamp`, `extend_stamp` | On the free tier, the gateway operator's funds. A gateway that requires x402 answers HTTP 402 instead, which this server cannot pay |
+| `anchor_hash`, `record_transform`, `record_merge_transform`, `set_storage_ref` | Gas (ETH) from the wallet in `PROVENANCE_WALLET_KEY`. `record_transform` with `restrict_original=true` sends two transactions |
+
+Before a stamp purchase or extension, tell the user the duration and size and get approval. Before a chain write, get approval of the cost. The spending caps `CHAIN_MAX_FEE_GWEI`, `CHAIN_SESSION_BUDGET_ETH` and `CHAIN_MAX_TX_PER_SESSION` bound each server session; a write that a cap refuses returns `retryable: false`. Do not change a cap yourself.
+
+**The quote flow.** On mainnet (any chain ID other than 84532, 11155111, 31337 or 1337), or on any chain with `CHAIN_REQUIRE_CONFIRM=true`, a chain write first sends nothing. It returns `Confirmation required: nothing was sent.` with the action, the number of transactions, the fee cap, the current fee, the remaining session budget and a `quote_id`. Then:
+
+1. Show the quote to the user and get approval.
+2. Call the same tool again with the same arguments plus `confirm: true` and the `quote_id`.
+
+A `quote_id` works once, for 10 minutes, only for the same tool and arguments, and only in the server process that issued it. With `confirm: true` and a missing, expired, used or different `quote_id`, the tool sends nothing and returns a new quote. On the testnet default there is no quote step: the call sends the transaction directly, so get approval before the call. In the workflows below, "quote flow" marks each call where this applies.
+
 ---
 
 ## Workflows
@@ -84,9 +102,10 @@ Register data on Swarm with an immutable on-chain ownership record.
 1. health_check              → verify gateway + chain connectivity
 2. chain_balance              → confirm wallet has ETH for gas
 3. purchase_stamp             → get a stamp for Swarm storage (check propagationStatus in response)
+                                (only if list_stamps has no usable stamp; get the user's approval first)
 4. check_stamp_health         → poll until can_upload: true (uses propagationStatus + estimatedReadyAt)
 5. upload_data                → store data, receive reference hash
-6. anchor_hash(swarm_hash)    → register hash on-chain
+6. anchor_hash(swarm_hash)    → register hash on-chain (quote flow)
 7. verify_hash(swarm_hash)    → confirm registration succeeded
 ```
 
@@ -98,7 +117,7 @@ Link transformed data to its original, creating verifiable lineage.
 
 ```
 1. upload_data                → upload the transformed data, get new_hash
-2. record_transform           → link original_hash → new_hash with description
+2. record_transform           → link original_hash → new_hash with description (quote flow)
    (original_hash, new_hash, description)
 3. get_provenance_chain       → verify the lineage is recorded correctly
 ```
@@ -117,7 +136,7 @@ Chain multiple transformations (e.g., raw → cleaned → anonymized → aggrega
 5. get_provenance_chain       → verify the full lineage tree
 ```
 
-Each step's `new_hash` becomes the next step's `original_hash`. The auto-registration in `record_transform` ensures each intermediate hash is properly linked.
+Each `record_transform` is a separate chain write with its own quote flow. Each step's `new_hash` becomes the next step's `original_hash`. The auto-registration in `record_transform` ensures each intermediate hash is properly linked.
 
 ### D: Merge Multiple Sources
 
@@ -126,7 +145,7 @@ Combine multiple datasets into one with verifiable provenance linking all source
 ```
 1. Anchor all source datasets    → Workflow A for each source hash
 2. Upload merged data            → upload_data with the combined result
-3. record_merge_transform        → link [source_1, source_2, ...] → merged_hash
+3. record_merge_transform        → link [source_1, source_2, ...] → merged_hash (quote flow)
    (source_hashes, new_hash, description, new_data_type)
 4. get_provenance_chain          → verify merge is recorded (all sources linked to merged)
 ```
@@ -143,11 +162,12 @@ The two values are different hashes. `swarm_hash` is the content hash you anchor
 1. health_check              → verify gateway + chain connectivity
 2. chain_balance              → confirm wallet has ETH for gas
 3. purchase_stamp             → get a stamp for Swarm storage
+                                (only if list_stamps has no usable stamp; get the user's approval first)
 4. check_stamp_health         → poll until can_upload: true
 5. upload_data                → store data, receive Swarm reference hash
 6. anchor_hash(               → register the content hash on-chain with the
      swarm_hash=<sha256>,       Swarm reference linked
-     storage_ref=<swarm_ref>)
+     storage_ref=<swarm_ref>)   (quote flow)
 7. lookup_by_storage_ref      → verify reverse lookup works
 ```
 
@@ -156,9 +176,9 @@ The two values are different hashes. `swarm_hash` is the content hash you anchor
 After recording a transformation, upload the transformed data to Swarm and link the storage location. Here `new_hash` is the content hash (SHA-256) of the transformed data, so it differs from its Swarm reference. If `new_hash` is the Swarm reference itself, skip `set_storage_ref`: a storage reference must differ from the hash it is linked to.
 
 ```
-1. record_transform           → link original_hash → new_hash (new_hash auto-registered)
+1. record_transform           → link original_hash → new_hash (new_hash auto-registered; quote flow)
 2. upload_data                → upload the transformed data to Swarm, get Swarm ref
-3. set_storage_ref            → permanently link new_hash to its Swarm reference
+3. set_storage_ref            → permanently link new_hash to its Swarm reference (quote flow)
    (data_hash=new_hash, storage_ref=<swarm_ref>)
 4. lookup_by_storage_ref      → verify the link works
 ```
@@ -178,6 +198,17 @@ Inspect provenance records without a wallet.
 ```
 
 `download_data` reports content as verified only when it is at most 4096 bytes and its single-chunk Swarm address equals the reference. A reference from `upload_data` most likely names a `/bzz` manifest, so its check usually says "not checked": nothing proves the bytes belong to the reference. Following manifests needs a raw chunk endpoint on the gateway (datafund/swarm_connect#499).
+
+### Workflow prompts
+
+The server also registers four prompts (`prompts/list`, `prompts/get`) with step-by-step instructions:
+
+| Prompt | Use | Arguments |
+|--------|-----|-----------|
+| `provenance-upload` | Health check, stamp selection or purchase, upload, and a download to confirm | `data`, `content_type` (optional) |
+| `provenance-verify` | Download data by reference, inspect it, and report what the reference check covered | `reference` |
+| `stamp-management` | List stamps, check their health, extend or purchase | none |
+| `provenance-chain-workflow` | Store on Swarm, anchor on-chain, and optionally record a transformation | `data`, `transform_description` (optional) |
 
 ---
 
@@ -291,7 +322,8 @@ If the output starts with `INCOMPLETE`, the lineage is partial. Do not treat it 
 | **Merge transformation** | On-chain N-to-1 link combining multiple source hashes into one, recorded via `record_merge_transform` |
 | **Lineage / Provenance chain** | The full tree of transformations reachable from any hash (walks both directions), retrieved via `get_provenance_chain` |
 | **DAG** | Directed Acyclic Graph — the structure of transformation lineage (branching, no cycles) |
-| **Gas** | ETH spent to execute blockchain transactions (`anchor_hash`, `record_transform`, `record_merge_transform`) |
+| **Gas** | ETH spent to execute blockchain transactions (`anchor_hash`, `record_transform`, `record_merge_transform`, `set_storage_ref`) |
+| **Quote** | The answer of a chain write when confirmation is required: the action and its cost, with a single-use `quote_id`. Nothing is sent until the tool is called again with `confirm: true` and that `quote_id` |
 | **Base Sepolia** | Testnet for the Base L2 chain — where the DataProvenance contract is deployed |
 | **localhost** | Local hardhat node (chain 31337) — for development/testing with v2 contract |
 | **DataProvenance contract** | Smart contract that stores provenance records and emits `DataTransformed` events |

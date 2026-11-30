@@ -1,0 +1,32 @@
+# AGENTS.md
+
+## Using this package
+
+`swarm-provenance-mcp` is an MCP server that stores small data on Swarm through a `swarm_connect` gateway, downloads it by reference, and registers hashes on the DataProvenance contract (Base Sepolia by default). It is pre-release software. To install, configure and connect it, and for the spending rules, follow the skill in [`skills/swarm-provenance-mcp/SKILL.md`](skills/swarm-provenance-mcp/SKILL.md). For the tool workflows, read the MCP resource `provenance://skills` ([`swarm_provenance_mcp/SKILLS.md`](swarm_provenance_mcp/SKILLS.md)).
+
+Production x402 payments are real USDC on Base mainnet. This server cannot pay x402; it uses the gateway's free tier.
+
+Safe defaults:
+
+1. Start with verification (`download_data`, `lookup_by_storage_ref`, `verify_hash`). It needs no wallet and no payment.
+2. Then use the free tier (`PAYMENT_MODE=free`, the default) and the testnet (`CHAIN_NAME=base-sepolia`, the default).
+3. Never spend without the user's explicit approval of the amount: no stamp purchase or extension (`purchase_stamp`, `extend_stamp`), no on-chain transaction (`anchor_hash`, `record_transform`, `record_merge_transform`, `set_storage_ref`) and no x402 payment with the Swarm Provenance CLI or SDK.
+4. Always set the spending caps before you enable chain writes: `CHAIN_SESSION_BUDGET_ETH`, `CHAIN_MAX_TX_PER_SESSION` and `CHAIN_MAX_FEE_GWEI`.
+5. Never put a private key in a command line, in a file in a repository, or in the conversation. `PROVENANCE_WALLET_KEY` belongs in the server's env file, `~/.config/swarm-provenance-mcp/.env` (or the absolute path in `SWARM_PROVENANCE_ENV_FILE`).
+
+## Working on this repository
+
+Install the development dependencies, then run these before you propose a change:
+
+```bash
+pip install -e .[dev]
+pytest
+black --check swarm_provenance_mcp/
+ruff check swarm_provenance_mcp/
+```
+
+`pytest` runs the unit suite. It never calls the production gateway: `tests/conftest.py` points the run at a closed local port and skips the `integration` and `performance` tests unless you pass `--run-integration` or `--run-performance`. Do not run `user-tests/`; it buys real stamps.
+
+If you change a tool, a prompt or agent-facing text, update `swarm_provenance_mcp/SKILLS.md`, `MCP_usage_ecosystem.md` and the skill in the same change. `tests/test_agent_docs_235.py` checks that the documents name every tool and prompt.
+
+Everything else (architecture, conventions, writing style, the release gate) is in [`CLAUDE.md`](CLAUDE.md).

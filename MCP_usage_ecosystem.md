@@ -107,12 +107,12 @@ This makes our server valuable across a wide ecosystem of AI-powered application
 
 ## 📋 Available MCP Tools
 
-Our Swarm Provenance MCP server currently provides these tools:
+Our Swarm Provenance MCP server provides these 20 tools. The 10 chain tools are listed only when `CHAIN_ENABLED=true`:
 
 - `purchase_stamp` - Create new postage stamps for data uploads
 - `get_stamp_status` - Check stamp details and utilization
 - `list_stamps` - List local stamps with access mode (shared/owned/pool; this server can upload only to shared stamps)
-- `extend_stamp` - Add funds to existing stamps
+- `extend_stamp` - Extend an existing stamp's time to live by `duration_hours` (does not add storage capacity)
 - `upload_data` - Store data on Swarm network (4KB limit)
 - `download_data` - Retrieve data from Swarm by reference
 - `check_stamp_health` - Diagnose stamp upload readiness with errors/warnings
@@ -125,7 +125,12 @@ Our Swarm Provenance MCP server currently provides these tools:
 - `verify_hash` - Check if hash is registered on-chain *(requires `CHAIN_ENABLED=true`, read-only)*
 - `get_provenance` - Retrieve full on-chain provenance record *(requires `CHAIN_ENABLED=true`, read-only)*
 - `record_transform` - Record data transformation linking original to new hash *(requires `CHAIN_ENABLED=true` + wallet key, costs gas)*
+- `record_merge_transform` - Record an N-to-1 merge of 2 to 50 anchored source hashes into one new hash *(requires `CHAIN_ENABLED=true` + wallet key, costs gas)*
 - `get_provenance_chain` - Follow transformation lineage tree *(requires `CHAIN_ENABLED=true`, read-only)*
+- `set_storage_ref` - Attach a Swarm storage reference to an existing on-chain record, set once, owner only *(requires `CHAIN_ENABLED=true` + wallet key, costs gas)*
+- `lookup_by_storage_ref` - Find the on-chain record linked to a storage reference *(requires `CHAIN_ENABLED=true`, read-only)*
+
+The tools that cost gas (`anchor_hash`, `record_transform`, `record_merge_transform`, `set_storage_ref`) take `confirm` and `quote_id`. On mainnet, or with `CHAIN_REQUIRE_CONFIRM=true`, the first call sends nothing and returns a quote with a `quote_id`; after the user approves, call the tool again with the same arguments, `confirm: true` and the `quote_id`. See "Confirmed quotes for spending tools" in the README.
 
 ## 🧭 Agent Workflow Guidance
 
@@ -163,13 +168,14 @@ This allows agents to call `health_check` once and immediately know what to do n
 
 ### MCP Prompts (Workflow Templates)
 
-The server registers prompts that agents can invoke via `prompts/list` and `prompts/get` to get step-by-step workflow instructions:
+The server registers four prompts that agents can invoke via `prompts/list` and `prompts/get` to get step-by-step workflow instructions:
 
 | Prompt | Use case | Arguments |
 |--------|----------|-----------|
 | `provenance-upload` | Full upload workflow: health check → stamp → upload → download to confirm | `data`, `content_type` |
 | `provenance-verify` | Download and inspect existing data by reference | `reference` |
 | `stamp-management` | Review inventory, diagnose issues, extend or purchase | none |
+| `provenance-chain-workflow` | Store data on Swarm, anchor it on-chain, and optionally record a transformation | `data`, `transform_description` (optional) |
 
 Prompts are higher-level than individual tools — they describe multi-step workflows so agents know the full sequence without relying on per-tool `_next` hints alone.
 

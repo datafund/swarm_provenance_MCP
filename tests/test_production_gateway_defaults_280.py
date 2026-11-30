@@ -370,3 +370,31 @@ def test_guard_docstring_matches_the_opt_in_rule():
     doc = gateway_guard.production_allowed.__doc__
     assert "exactly" not in doc
     assert "ignoring surrounding spaces" in doc
+
+
+def test_user_tests_script_refuses_before_loading_the_server(tmp_path):
+    """With CHAIN_ENABLED=true, the refusal comes before the server module is
+    imported, so no chain RPC connection is attempted either."""
+    assert hasattr(_load_user_tests_module(), "gateway_choice_refusal")
+    proc = subprocess.run(
+        [sys.executable, "-X", "importtime", str(USER_TESTS_SCRIPT)],
+        cwd=REPO_ROOT,
+        env=_offline_env(
+            HOME=str(tmp_path),
+            XDG_CONFIG_HOME=str(tmp_path),
+            CHAIN_ENABLED="true",
+            CHAIN_RPC_URL=CLOSED_PORT,
+        ),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 1
+    timing = [ln for ln in proc.stderr.splitlines() if ln.startswith("import time:")]
+    other = [ln for ln in proc.stderr.splitlines() if ln not in timing]
+    assert other and other[-1].startswith("Set SWARM_GATEWAY_URL"), other
+    imported = {line.rsplit("|", 1)[-1].strip() for line in timing}
+    assert "swarm_provenance_mcp.config" in imported
+    assert "swarm_provenance_mcp.server" not in imported
+    assert "swarm_provenance_mcp.chain" not in imported
+    assert not any("127.0.0.1" in ln or "RPC" in ln for ln in other), other

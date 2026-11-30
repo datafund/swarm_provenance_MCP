@@ -25,23 +25,7 @@ from typing import Any, Dict, List, Optional, Tuple
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
-from swarm_provenance_mcp.server import (
-    handle_health_check,
-    handle_purchase_stamp,
-    handle_check_stamp_health,
-    handle_upload_data,
-    handle_download_data,
-    handle_chain_health,
-    handle_chain_balance,
-    handle_anchor_hash,
-    handle_verify_hash,
-    handle_get_provenance,
-    handle_record_transform,
-    handle_get_provenance_chain,
-    CHAIN_AVAILABLE,
-    chain_client,
-)
-from swarm_provenance_mcp.config import settings
+from swarm_provenance_mcp.config import settings  # noqa: E402
 from tests.gateway_guard import production_refusal  # noqa: E402
 
 
@@ -69,6 +53,29 @@ def require_gateway_choice() -> None:
     )
     if message:
         raise SystemExit(message)
+
+
+# Refuse before the server module is imported: with CHAIN_ENABLED=true, that
+# import already contacts the chain RPC.
+if __name__ == "__main__":
+    require_gateway_choice()
+
+from swarm_provenance_mcp.server import (  # noqa: E402
+    handle_health_check,
+    handle_purchase_stamp,
+    handle_check_stamp_health,
+    handle_upload_data,
+    handle_download_data,
+    handle_chain_health,
+    handle_chain_balance,
+    handle_anchor_hash,
+    handle_verify_hash,
+    handle_get_provenance,
+    handle_record_transform,
+    handle_get_provenance_chain,
+    CHAIN_AVAILABLE,
+    chain_client,
+)
 
 
 # ---------------------------------------------------------------------------

@@ -115,9 +115,6 @@ Use pytest markers to run specific test categories:
 # point them at a local gateway, never production)
 SWARM_TEST_GATEWAY_URL=http://localhost:8000 pytest -m integration --run-integration
 
-# Security tests only
-pytest -m security
-
 # Performance tests only (--run-performance is required, or they are skipped)
 pytest -m performance --run-performance
 ```

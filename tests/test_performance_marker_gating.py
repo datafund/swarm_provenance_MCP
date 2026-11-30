@@ -279,15 +279,17 @@ def _marker_names(expression):
 
 
 def _selected_markers():
-    """Marker names in the -m expressions of CI workflows and the runner."""
+    """Marker names in the -m expressions of CI, the runner and TESTING.md."""
     found = {}
-    for path in sorted(WORKFLOWS_DIR.glob("*.yml")):
+    for path in [*sorted(WORKFLOWS_DIR.glob("*.yml")), TESTING_DOC]:
         for line in path.read_text().splitlines():
             if "pytest" not in line:
                 continue
             for match in re.finditer(r"""-m\s+(?:"([^"]*)"|'([^']*)'|(\S+))""", line):
                 expr = next(g for g in match.groups() if g is not None)
-                found.setdefault(path.name, set()).update(_marker_names(expr))
+                # Skip "python -m pytest": that -m names a module.
+                if expr != "pytest":
+                    found.setdefault(path.name, set()).update(_marker_names(expr))
     for node in ast.walk(ast.parse(REGRESSION_RUNNER.read_text())):
         if not isinstance(node, ast.List):
             continue
@@ -302,15 +304,19 @@ def _selected_markers():
 
 
 def test_ci_selects_only_markers_that_tests_use():
-    """No CI step or runner command selects a marker that no test carries.
+    """No CI step, runner command or TESTING.md example selects a marker
+    that no test carries.
 
-    Such a step selects no tests, or all of them, and still passes (#256
-    removed the only ``slow`` test together with the step that ran it).
+    Such a command selects no tests, or all of them, and still passes (#256
+    removed the only ``slow`` test together with the step that ran it, and
+    the ``pytest -m security`` example, which selected no tests).
     """
     used = _markers_used_by_tests()
     selected = _selected_markers()
-    # Guard the check itself: the workflows select docker today.
+    # Guard the check itself: the workflows select docker today, and
+    # TESTING.md documents -m integration.
     assert "docker" in set().union(*selected.values()), selected
+    assert "integration" in selected.get(TESTING_DOC.name, set()), selected
     unused = {
         name: sorted(markers - used)
         for name, markers in selected.items()

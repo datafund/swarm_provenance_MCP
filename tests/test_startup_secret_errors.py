@@ -352,3 +352,66 @@ async def test_main_writes_disabled_log_line_masks_rpc_urls(monkeypatch, caplog)
     assert "127.0.0.1" in line
     for part in ("RPCSECRET", "QSECRET", "FBSECRET"):
         assert part not in caplog.text
+
+
+async def test_contract_recheck_log_line_masks_rpc_urls(monkeypatch, caplog):
+    import logging
+
+    from swarm_provenance_mcp import server as srv
+
+    class Client:
+        def probe_contract(self, timeout):
+            raise RuntimeError(f"no answer from {RPC_URL} or {FALLBACK_URL}")
+
+    monkeypatch.setattr(srv, "chain_client", None)
+    monkeypatch.setattr(srv, "_unverified_write_client", Client())
+    monkeypatch.setattr(srv.settings, "chain_rpc_url", RPC_URL)
+    monkeypatch.setattr(srv.settings, "chain_rpc_urls", FALLBACK_URL)
+    with caplog.at_level(logging.WARNING, logger=srv.logger.name):
+        await srv._recheck_write_contract()
+    line = _log_line(caplog.text, "Contract re-check failed")
+    assert "127.0.0.1" in line
+    for part in ("RPCSECRET", "QSECRET", "FBSECRET"):
+        assert part not in caplog.text
+
+
+class TestRefusalKeepsNoPydanticError:
+    """``raise ... from None`` only hides the pydantic error when printing; it
+    stays in ``__context__``, and its repr quotes the refused value."""
+
+    def test_configuration_error_has_no_context(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.delenv(config.ENV_FILE_VAR, raising=False)
+        monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+        monkeypatch.setenv(
+            "SWARM_GATEWAY_URL", "https://user:PWSECRET@h:99999/?t=QSECRET"
+        )
+        with pytest.raises(config.ConfigurationError) as info:
+            config.load_settings()
+        assert info.value.__context__ is None
+        assert info.value.__cause__ is None
+
+    def test_system_exit_has_no_context(self, tmp_path):
+        code = textwrap.dedent(
+            """
+            try:
+                import swarm_provenance_mcp.config
+            except SystemExit as e:
+                chain, error = [], e
+                while error is not None and len(chain) < 10:
+                    chain.append(repr(error))
+                    error = error.__cause__ or error.__context__
+                print(len(chain))
+                print("\\n".join(chain))
+            """
+        )
+        proc = _run(
+            tmp_path,
+            code,
+            SWARM_GATEWAY_URL="https://user:PWSECRET@h:99999/?t=QSECRET",
+        )
+        lines = proc.stdout.splitlines()
+        # The SystemExit is the only exception in its chain.
+        assert lines and lines[0] == "1", proc.stdout + proc.stderr
+        for part in ("PWSECRET", "QSECRET"):
+            assert part not in proc.stdout

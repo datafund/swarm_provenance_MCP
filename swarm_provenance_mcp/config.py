@@ -406,15 +406,17 @@ def load_settings() -> Settings:
     """Build Settings from the process environment and the resolved env file.
 
     Raises:
-        ConfigurationError: A setting was refused (without pydantic's chained
-            error, which echoes the input value).
+        ConfigurationError: A setting was refused. It is raised after the
+            except block, so neither ``__cause__`` nor ``__context__`` holds
+            pydantic's error, whose repr quotes the input value.
     """
     env_file = resolve_env_file()
     _warn_if_cwd_env_ignored(env_file)
     try:
         return Settings(_env_file=env_file)
     except ValidationError as e:
-        raise ConfigurationError(_refusal_message(e)) from None
+        message = _refusal_message(e)
+    raise ConfigurationError(message) from None
 
 
 # Global settings instance. A refused setting ends start-up with a short
@@ -422,10 +424,14 @@ def load_settings() -> Settings:
 # point (importing the server is starting it). Library or test code that needs
 # to handle a refused setting should call load_settings() itself and catch
 # ConfigurationError.
+_refusal: Optional[str] = None
 try:
     settings = load_settings()
 except ConfigurationError as e:
-    raise SystemExit(f"swarm-provenance-mcp: {e}") from None
+    _refusal = f"swarm-provenance-mcp: {e}"
+if _refusal is not None:
+    # Raised outside the except block: no exception in its context chain.
+    raise SystemExit(_refusal) from None
 
 # Error text for write tools called without a wallet key.
 WALLET_KEY_HINT = wallet_key_hint()

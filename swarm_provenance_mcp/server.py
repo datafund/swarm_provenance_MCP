@@ -197,11 +197,35 @@ def _contract_error_reason(client, error) -> str:
     return f"{error} Chain: {chain}."
 
 
-def _startup_log_text(error) -> str:
-    """Chain start-up error text with the configured RPC URLs masked, also
-    those without a scheme, which no URL pattern matches."""
+def _rpc_urls() -> List[str]:
+    """Every configured and every in-use RPC URL."""
     urls = [settings.chain_rpc_url] + (_parse_rpc_fallbacks() or [])
-    return redact_urls(mask_literal_urls(error, [u for u in urls if u]))
+    for client in (chain_client, _read_only_client, _unverified_write_client):
+        provider = getattr(client, "_provider", None)
+        if provider is None:
+            continue
+        urls.append(getattr(provider, "rpc_url", None))
+        others = getattr(provider, "_rpc_urls", None)
+        if isinstance(others, (list, tuple)):
+            urls.extend(others)
+    return [u for u in urls if isinstance(u, str) and u]
+
+
+def _mask_rpc_text(value: Any, urls: List[str], *, all_urls: bool = False) -> str:
+    """``str(value)`` with the RPC URLs in ``urls`` cut to scheme, host and port.
+
+    Literal URLs are masked first: one without a scheme matches no URL
+    pattern. With ``all_urls``, every URL is cut, not only those on an RPC
+    host (used for logs).
+    """
+    hosts = None if all_urls else {rpc_host(u) for u in urls} - {""}
+    return redact_urls(mask_literal_urls(value, urls), hosts)
+
+
+def _rpc_log_text(error) -> str:
+    """Chain error text for a log line: every configured and in-use RPC URL
+    masked, also one without a scheme, which no URL pattern matches."""
+    return _mask_rpc_text(error, _rpc_urls(), all_urls=True)
 
 
 def _verify_write_contract(client):
@@ -227,14 +251,14 @@ def _verify_write_contract(client):
         client.probe_contract(timeout=STARTUP_CONTRACT_CHECK_TIMEOUT)
     except ChainConfigurationError as e:
         reason = _contract_error_reason(client, e)
-        logger.error("Chain writes disabled: %s", _startup_log_text(reason))
+        logger.error("Chain writes disabled: %s", _rpc_log_text(reason))
         _unverified_write_client = client
         return None, reason
     except Exception as e:
         logger.warning(
             "Could not verify the contract at start-up (%s); it is checked "
             "again before the first transaction",
-            _startup_log_text(e),
+            _rpc_log_text(e),
         )
     return client, None
 
@@ -260,7 +284,7 @@ async def _recheck_write_contract() -> None:
         return
     except Exception as e:
         logger.warning(
-            "Contract re-check failed (%s); writes stay disabled", redact_urls(e)
+            "Contract re-check failed (%s); writes stay disabled", _rpc_log_text(e)
         )
         return
     logger.info("Contract found at %s; chain writes enabled", client.contract_address)
@@ -311,7 +335,7 @@ if settings.chain_enabled:
         if isinstance(e, ChainIdMismatchError):
             # The RPC is on another chain than CHAIN_NAME: refuse to start
             # rather than serve reads from, or sign for, the wrong network.
-            logger.error("Chain configuration refused: %s", _startup_log_text(e))
+            logger.error("Chain configuration refused: %s", _rpc_log_text(e))
             raise
         # chain_client stays None but CHAIN_AVAILABLE remains True —
         # read-only tools (verify_hash, get_provenance, etc.) work
@@ -323,7 +347,7 @@ if settings.chain_enabled:
                 settings.chain_name,
             )
         else:
-            logger.warning("Chain client init failed: %s", _startup_log_text(e))
+            logger.warning("Chain client init failed: %s", _rpc_log_text(e))
 
 
 def _load_skills_content() -> str:
@@ -842,17 +866,6 @@ def _format_error(
     if next_tool:
         lines += f"\n_next: {next_tool}"
     return lines
-
-
-def _mask_rpc_text(value: Any, urls: List[str], *, all_urls: bool = False) -> str:
-    """``str(value)`` with the RPC URLs in ``urls`` cut to scheme, host and port.
-
-    Literal URLs are masked first: one without a scheme matches no URL
-    pattern. With ``all_urls``, every URL is cut, not only those on an RPC
-    host (used for logs).
-    """
-    hosts = None if all_urls else {rpc_host(u) for u in urls} - {""}
-    return redact_urls(mask_literal_urls(value, urls), hosts)
 
 
 def _exc_text(e: Any) -> str:
@@ -1890,20 +1903,6 @@ def _chain_id_lines(provider) -> str:
     if provider.is_testnet:
         return text + "\n   ⚠️  Testnet — tokens have no value, state may be reset"
     return text + "\n   ⚠️  Mainnet — transactions spend real ETH"
-
-
-def _rpc_urls() -> List[str]:
-    """Every configured and every in-use RPC URL."""
-    urls = [settings.chain_rpc_url] + (_parse_rpc_fallbacks() or [])
-    for client in (chain_client, _read_only_client, _unverified_write_client):
-        provider = getattr(client, "_provider", None)
-        if provider is None:
-            continue
-        urls.append(getattr(provider, "rpc_url", None))
-        others = getattr(provider, "_rpc_urls", None)
-        if isinstance(others, (list, tuple)):
-            urls.extend(others)
-    return [u for u in urls if isinstance(u, str) and u]
 
 
 def _redact_rpc_urls(result: CallToolResult) -> CallToolResult:
@@ -6512,7 +6511,7 @@ async def main():
                 elif CHAIN_AVAILABLE and _chain_init_error:
                     logger.info(
                         "Chain: writes disabled — %s",
-                        _startup_log_text(_chain_init_error),
+                        _rpc_log_text(_chain_init_error),
                     )
                 elif CHAIN_AVAILABLE:
                     logger.info("Chain: %s (read-only, no wallet)", settings.chain_name)

@@ -3537,6 +3537,10 @@ def _upload_outcome_unknown(
     )
 
 
+# Gateway error codes for a signed upload when the notary is off.
+_NOTARY_OFF_CODES = ("NOTARY_NOT_ENABLED", "NOTARY_NOT_CONFIGURED")
+
+
 async def handle_upload_data(arguments: Dict[str, Any]) -> CallToolResult:
     """Handle data upload requests."""
     try:
@@ -3650,6 +3654,8 @@ async def handle_upload_data(arguments: Dict[str, Any]) -> CallToolResult:
             # what was requested and shows no signature details.
             response_text += (
                 "\n\n🔐 Notary Signature:\n"
+                "   The gateway signs the document on upload and refuses the "
+                "upload if it cannot sign.\n"
                 "   Not confirmed by this tool: the gateway's answer has no "
                 "signature details. To check, read the signatures entry of "
                 "the stored document (download_data returns it) and compare "
@@ -3687,6 +3693,10 @@ async def handle_upload_data(arguments: Dict[str, Any]) -> CallToolResult:
     except RequestException as e:
         error_msg = _gateway_error_text(f"Failed to upload data: {str(e)}", e)
         logger.error(error_msg)
+        next_tool = _recovery_hint(e)
+        if sign and getattr(e, "gateway_code", None) in _NOTARY_OFF_CODES:
+            # get_notary_info reports whether the gateway's notary is on.
+            next_tool = "get_notary_info"
         return CallToolResult(
             content=[
                 TextContent(
@@ -3694,7 +3704,7 @@ async def handle_upload_data(arguments: Dict[str, Any]) -> CallToolResult:
                     text=_format_error(
                         error_msg,
                         retryable=_is_retryable_error(e),
-                        next_tool=_recovery_hint(e),
+                        next_tool=next_tool,
                     ),
                 )
             ],

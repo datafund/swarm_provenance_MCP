@@ -3,6 +3,7 @@
 import base64
 import binascii
 import json
+import re
 from typing import Dict, List, Any, Optional
 import requests
 from requests.exceptions import RequestException
@@ -298,6 +299,28 @@ class _GatewaySession(requests.Session):
                 prepared_request.headers.pop(name, None)
 
 
+# A gateway error code, such as NOTARY_NOT_ENABLED.
+_ERROR_CODE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
+
+
+def _error_code(body: Any) -> Optional[str]:
+    """The error code of a gateway error body, or None.
+
+    The gateway puts it at the top level and, in older versions, only in
+    ``detail``. A value that is not an upper-case code is ignored.
+    """
+    if not isinstance(body, dict):
+        return None
+    detail = body.get("detail")
+    candidates = [body.get("code")]
+    if isinstance(detail, dict):
+        candidates.append(detail.get("code"))
+    for value in candidates:
+        if isinstance(value, str) and _ERROR_CODE.fullmatch(value):
+            return value
+    return None
+
+
 class SwarmGatewayClient:
     """Client for interacting with the Swarm gateway API."""
 
@@ -325,8 +348,10 @@ class SwarmGatewayClient:
         if response.ok:
             return
         detail = ""
+        code = None
         try:
             body = response.json()
+            code = _error_code(body)
             d = body.get("detail", body)
             if isinstance(d, dict):
                 detail = d.get("message", "") or d.get("error", "") or str(d)
@@ -355,7 +380,10 @@ class SwarmGatewayClient:
                 raise PaymentRequiredError(message, info, response=response) from e
             if detail:
                 message += f" — {detail}"
-            raise requests.HTTPError(message, response=response) from e
+            error = requests.HTTPError(message, response=response)
+            # The gateway's error code, for branching only; never printed.
+            error.gateway_code = code
+            raise error from e
 
     def purchase_stamp(
         self,

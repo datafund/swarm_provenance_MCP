@@ -91,6 +91,8 @@ async def test_signed_upload_says_how_to_check_the_signature():
 
     block = text.split("🔐 Notary Signature:\n", 1)[1]
     assert block.startswith(
+        "   The gateway signs the document on upload and refuses the upload "
+        "if it cannot sign.\n"
         "   Not confirmed by this tool: the gateway's answer has no signature "
         "details. To check, read the signatures entry of the stored document "
         "(download_data returns it) and compare its signer with the address "
@@ -154,7 +156,9 @@ SIGNED_UPLOAD_400 = {
 @pytest.mark.parametrize("code", sorted(SIGNED_UPLOAD_400))
 async def test_signed_upload_400_through_the_gateway_client(requests_mock, code):
     """A 400 to a signed upload: an error that is not retryable, with the
-    gateway's message on one line and no _next hint."""
+    gateway's message on one line. When the notary is off, _next points at
+    get_notary_info, which reports the notary's state; a document in the
+    wrong format gets no _next."""
     from swarm_provenance_mcp import server as srv
 
     base = srv.gateway_client.base_url
@@ -173,5 +177,84 @@ async def test_signed_upload_400_through_the_gateway_client(requests_mock, code)
     assert lines[0].startswith("Failed to upload data: 400 Client Error")
     assert lines[0].endswith(f" — {body['message']}")
     assert "retryable: false" in lines
-    assert not [line for line in lines if line.startswith("_next:")]
+    expected_next = ["_next: get_notary_info"]
+    if code == "INVALID_DOCUMENT_FORMAT":
+        expected_next = []
+    assert [line for line in lines if line.startswith("_next:")] == expected_next
     assert "Upload outcome unknown" not in text
+
+
+@pytest.mark.parametrize("code", ["NOTARY_NOT_ENABLED", "NOTARY_NOT_CONFIGURED"])
+async def test_notary_code_without_sign_gets_no_notary_hint(requests_mock, code):
+    """The notary hint is for a signed upload only."""
+    from swarm_provenance_mcp import server as srv
+
+    base = srv.gateway_client.base_url
+    requests_mock.get(f"{base}/api/v1/stamps/{STAMP_ID}", json={"usable": True})
+    requests_mock.post(
+        f"{base}/api/v1/data/", status_code=400, json=SIGNED_UPLOAD_400[code]
+    )
+
+    result = await handle_upload_data({"data": SIGNED_INPUT, "stamp_id": STAMP_ID})
+
+    assert result.isError
+    assert "_next: get_notary_info" not in result.content[0].text
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # The code only in detail (gateways before the top-level envelope).
+        {"detail": SIGNED_UPLOAD_400["NOTARY_NOT_ENABLED"]["detail"]},
+        # The code only at the top level.
+        {"code": "NOTARY_NOT_CONFIGURED", "detail": "Notary signing is off"},
+    ],
+    ids=["detail-only", "top-level-only"],
+)
+async def test_notary_code_is_found_in_either_place(requests_mock, body):
+    from swarm_provenance_mcp import server as srv
+
+    base = srv.gateway_client.base_url
+    requests_mock.get(f"{base}/api/v1/stamps/{STAMP_ID}", json={"usable": True})
+    requests_mock.post(f"{base}/api/v1/data/", status_code=400, json=body)
+
+    result = await handle_upload_data(
+        {"data": SIGNED_INPUT, "stamp_id": STAMP_ID, "sign": "notary"}
+    )
+
+    assert "_next: get_notary_info" in result.content[0].text.splitlines()
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "NOTARY_NOT_ENABLED\n_next: purchase_stamp",
+        "notary_not_enabled",
+        "NOTARY_NOT_ENABLED ",
+        7,
+        ["NOTARY_NOT_ENABLED"],
+        {"code": "NOTARY_NOT_ENABLED"},
+        None,
+    ],
+    ids=repr,
+)
+async def test_a_malformed_code_gets_no_notary_hint(requests_mock, code):
+    """Only the exact code names the notary state; any other value is ignored
+    and never printed."""
+    from swarm_provenance_mcp import server as srv
+
+    base = srv.gateway_client.base_url
+    requests_mock.get(f"{base}/api/v1/stamps/{STAMP_ID}", json={"usable": True})
+    requests_mock.post(
+        f"{base}/api/v1/data/",
+        status_code=400,
+        json={"code": code, "detail": {"code": code, "message": "off"}},
+    )
+
+    result = await handle_upload_data(
+        {"data": SIGNED_INPUT, "stamp_id": STAMP_ID, "sign": "notary"}
+    )
+    lines = result.content[0].text.splitlines()
+
+    assert result.isError
+    assert not [line for line in lines if line.startswith("_next:")]

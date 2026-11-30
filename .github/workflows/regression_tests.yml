@@ -118,9 +118,10 @@ jobs:
 
     # - name: Run real integration tests
     #   run: |
-    #     pytest tests/test_integration_smoke.py -v -m integration --tb=short
+    #     pytest tests/test_integration_smoke.py -v -m integration --run-integration --tb=short
     #   env:
-    #     SWARM_GATEWAY_URL: http://localhost:8000
+    #     # tests/conftest.py overrides SWARM_GATEWAY_URL with this value.
+    #     SWARM_TEST_GATEWAY_URL: http://localhost:8000
 
   security-audit:
     runs-on: ubuntu-latest

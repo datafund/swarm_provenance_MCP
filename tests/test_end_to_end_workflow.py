@@ -4,7 +4,6 @@ End-to-end workflow test for the complete stamp lifecycle.
 Tests: purchase → wait for usability → upload → extend → wait for propagation → verify extension → download
 """
 
-import os
 import pytest
 import requests
 import time
@@ -123,9 +122,12 @@ class StampWorkflowTester:
 
 @pytest.fixture
 def workflow_tester():
-    """Create a workflow tester instance."""
-    # Use SWARM_GATEWAY_URL env var if set, otherwise fall back to public gateway
-    tester = StampWorkflowTester(os.environ.get("SWARM_GATEWAY_URL", "https://provenance-gateway.datafund.io"))
+    """Create a workflow tester for the gateway the test run is set to.
+
+    tests/conftest.py sets that gateway from SWARM_TEST_GATEWAY_URL, and
+    refuses production unless SWARM_TEST_ALLOW_PRODUCTION=1 is also set.
+    """
+    tester = StampWorkflowTester(settings.swarm_gateway_url)
     yield tester
     tester.close()
 
@@ -360,38 +362,3 @@ class TestEndToEndWorkflow:
             )
             assert became_usable, "Stamp never became usable"
 
-
-if __name__ == "__main__":
-    # Run the workflow test manually
-    print("🧪 Manual End-to-End Workflow Test")
-    print("=" * 50)
-
-    tester = StampWorkflowTester("https://provenance-gateway.datafund.io")
-    try:
-        # Check if gateway is available
-        try:
-            health = tester.client.health_check()
-            print(f"✅ Gateway available: {health.get('gateway_url')}")
-        except Exception as e:
-            print(f"❌ Gateway not available: {e}")
-            exit(1)
-
-        # Run a simple workflow test
-        print("\n🚀 Running simplified workflow test...")
-
-        # Purchase
-        purchase_result = tester.client.purchase_stamp(duration_hours=25, size="small", label="manual-test")
-        stamp_id = purchase_result["batchID"]
-        print(f"✅ Purchased stamp: {stamp_id[:12]}...")
-
-        # Wait for usability
-        usable = tester.wait_for_stamp_usable(stamp_id, max_wait_seconds=60)
-        if usable:
-            print("✅ Manual workflow test completed successfully!")
-        else:
-            print("⚠️  Stamp did not become usable within timeout")
-
-    except Exception as e:
-        print(f"❌ Manual test failed: {e}")
-    finally:
-        tester.close()

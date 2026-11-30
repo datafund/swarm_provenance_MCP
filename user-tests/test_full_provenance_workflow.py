@@ -1,11 +1,13 @@
 """End-to-end provenance workflow — UX audit test.
 
 Run: CHAIN_ENABLED=true python user-tests/test_full_provenance_workflow.py
-  or: CHAIN_ENABLED=true python -m user-tests.test_full_provenance_workflow
 
 Requires: pip install -e .
           SWARM_GATEWAY_URL in the environment or ~/.config/swarm-provenance-mcp/.env
-          (defaults to production gateway; a .env in the repo is not read)
+          (a .env in the repo is not read). The audit buys real stamps, so it
+          refuses to start without SWARM_GATEWAY_URL, and refuses the
+          production gateway unless SWARM_TEST_ALLOW_PRODUCTION=1 is also set
+          in the environment, not in the env file.
           Optionally: CHAIN_ENABLED=true, PROVENANCE_WALLET_KEY=0x...
 """
 
@@ -23,7 +25,43 @@ from typing import Any, Dict, List, Optional, Tuple
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
-from swarm_provenance_mcp.server import (
+from swarm_provenance_mcp.config import settings  # noqa: E402
+from swarm_provenance_mcp.redact import url_without_userinfo  # noqa: E402
+from tests.gateway_guard import production_refusal  # noqa: E402
+
+
+def gateway_choice_refusal(
+    url: str, explicit: bool, environ: Optional[Dict[str, str]] = None
+) -> Optional[str]:
+    """Why the audit must not run against ``url``, or None when it may.
+
+    ``explicit`` says whether SWARM_GATEWAY_URL was set in the environment or
+    the env file, rather than taken from the built-in default.
+    """
+    if not explicit:
+        return (
+            "Set SWARM_GATEWAY_URL to the gateway to audit, in the environment "
+            "or the env file. This audit buys real stamps, so it does not use "
+            "the default gateway."
+        )
+    return production_refusal("SWARM_GATEWAY_URL", url, environ)
+
+
+def require_gateway_choice() -> None:
+    """Exit before any request unless the gateway was chosen on purpose."""
+    message = gateway_choice_refusal(
+        settings.swarm_gateway_url, "swarm_gateway_url" in settings.model_fields_set
+    )
+    if message:
+        raise SystemExit(message)
+
+
+# Refuse before the server module is imported: with CHAIN_ENABLED=true, that
+# import already contacts the chain RPC.
+if __name__ == "__main__":
+    require_gateway_choice()
+
+from swarm_provenance_mcp.server import (  # noqa: E402
     handle_health_check,
     handle_purchase_stamp,
     handle_check_stamp_health,
@@ -39,7 +77,6 @@ from swarm_provenance_mcp.server import (
     CHAIN_AVAILABLE,
     chain_client,
 )
-from swarm_provenance_mcp.config import settings
 
 
 # ---------------------------------------------------------------------------
@@ -736,10 +773,11 @@ async def step_wallet_write_workflow(results: List[StepResult], swarm_hash: str)
 
 async def run_audit():
     """Run the full end-to-end provenance workflow audit."""
+    require_gateway_choice()
     print("\n" + "=" * 72)
     print("  PROVENANCE UX AUDIT — End-to-End Workflow Test")
     print("=" * 72)
-    print(f"\n  Gateway:  {settings.swarm_gateway_url}")
+    print(f"\n  Gateway:  {url_without_userinfo(settings.swarm_gateway_url)}")
     print(f"  Chain:    {'enabled' if settings.chain_enabled else 'disabled'}")
     print(f"  Chain OK: {CHAIN_AVAILABLE}")
     print(f"  Wallet:   {'configured' if chain_client else 'not configured'}")
@@ -879,7 +917,7 @@ def write_report(results: List[StepResult]):
     lines.append("# UX Audit Report — End-to-End Provenance Workflow")
     lines.append("")
     lines.append(f"**Date:** {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')}")
-    lines.append(f"**Gateway:** {settings.swarm_gateway_url}")
+    lines.append(f"**Gateway:** {url_without_userinfo(settings.swarm_gateway_url)}")
     lines.append(f"**Chain:** {'enabled' if settings.chain_enabled else 'disabled'} ({settings.chain_name})")
     lines.append(f"**Wallet:** {'configured' if chain_client else 'not configured'}")
     lines.append("")

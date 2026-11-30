@@ -411,7 +411,11 @@ class TestContainerStartup:
     def test_startup_logs(self):
         """Container logs show server name and gateway URL on startup."""
         proc = subprocess.Popen(
-            ["docker", "run", "-i", "--rm", IMAGE_NAME],
+            [
+                "docker", "run", "-i", "--rm",
+                "-e", f"SWARM_GATEWAY_URL={CONTAINER_GATEWAY_URL}",
+                IMAGE_NAME,
+            ],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

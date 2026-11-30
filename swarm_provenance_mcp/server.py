@@ -1666,7 +1666,7 @@ _UPLOAD_ELSEWHERE = (
     "and uploads; set the network and wallet as its docs/x402-setup.md says), "
     "or SDK @datafund/swarm-provenance (ProvenanceClient with gatewayUrl set "
     "to <gateway URL> and the payment option; set the payment network to the "
-    "gateway's network (its format depends on the SDK version)).\n"
+    "gateway's network, whose format depends on the SDK version).\n"
 )
 _EXTEND_ELSEWHERE = (
     "For paid use, extend the stamp with the Swarm Provenance CLI instead "

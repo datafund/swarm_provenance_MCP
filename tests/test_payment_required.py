@@ -999,7 +999,7 @@ _UPLOAD_ELSEWHERE_279 = (
     "and uploads; set the network and wallet as its docs/x402-setup.md says), "
     "or SDK @datafund/swarm-provenance (ProvenanceClient with gatewayUrl set "
     "to <gateway URL> and the payment option; set the payment network to the "
-    "gateway's network (its format depends on the SDK version)).\n"
+    "gateway's network, whose format depends on the SDK version).\n"
 )
 PAID_ELSEWHERE_279 = {
     "purchase_stamp": _UPLOAD_ELSEWHERE_279,
@@ -1067,7 +1067,8 @@ class TestPaidElsewherePointer279:
         assert "gatewayUrl set to <gateway URL>" in line
         # Its format differs between SDK releases (#285 round 3).
         assert "set the payment network to the gateway's network" in line
-        assert "(its format depends on the SDK version)" in line
+        assert ", whose format depends on the SDK version)." in line
+        assert "))" not in line
         assert "payment.network" not in line
         assert "README" not in line
 

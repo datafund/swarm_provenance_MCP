@@ -13,7 +13,11 @@
 > On-chain provenance features use **Base Sepolia (testnet)** by default. Testnet tokens have no monetary value and testnet state may be reset at any time. Do not rely on testnet anchoring for production data integrity. No warranties of any kind are provided.
 
 > **PAYMENTS**
-> This server cannot pay x402 requests. It uses the gateway's free tier (`PAYMENT_MODE=free`, the default) or sends no payment header. For paid use, run a similar operation from start to end with the [Swarm Provenance CLI](https://github.com/datafund/swarm_provenance_CLI) (`swarm-prov-upload --x402`; see its [x402 setup guide](https://github.com/datafund/swarm_provenance_CLI/blob/main/docs/x402-setup.md)) or the [TypeScript SDK](https://github.com/datafund/swarm_provenance_SDK) (`@datafund/swarm-provenance`, `ProvenanceClient` with `gatewayUrl` and the `payment` option; set the payment network to the gateway's network. That option's format differs between SDK releases, so follow the README of the installed version, as shown on [npm](https://www.npmjs.com/package/@datafund/swarm-provenance)), instead of this server. Their default gateway charges real USDC on Base mainnet.
+> This server cannot pay x402 requests. It uses the gateway's free tier (`PAYMENT_MODE=free`, the default) or sends no payment header. For paid use, run a similar operation from start to end instead of this server, with one of these:
+> - The [Swarm Provenance CLI](https://github.com/datafund/swarm_provenance_CLI): `swarm-prov-upload --x402`. See its [x402 setup guide](https://github.com/datafund/swarm_provenance_CLI/blob/main/docs/x402-setup.md).
+> - The [TypeScript SDK](https://github.com/datafund/swarm_provenance_SDK): `@datafund/swarm-provenance`, `ProvenanceClient` with `gatewayUrl` and the `payment` option. Set the payment network to the gateway's network. That option's format differs between SDK releases, so follow the README of the installed version, as shown on [npm](https://www.npmjs.com/package/@datafund/swarm-provenance).
+>
+> The default gateway of the CLI and SDK charges real USDC on Base mainnet.
 
 A Model Context Protocol (MCP) server for managing Swarm postage stamps and provenance data storage through a centralized FastAPI gateway. Enables AI agents to upload provenance data to the decentralized Swarm network for immutable storage and retrieve it by reference.
 

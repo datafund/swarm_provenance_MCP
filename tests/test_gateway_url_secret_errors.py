@@ -199,3 +199,69 @@ def test_invalid_schema_text_unchanged_without_url_secrets():
         "No connection adapters were found for "
         "'ftp://gw.example/base/api/v1/stamps/'"
     )
+
+
+# The HTTP error path: the original requests HTTPError, which names the URL
+# with its credentials and query, is not chained to the error raised.
+SECRET_BASE = "http://user:SECRETPW@gw.example/base?token=QSECRET"
+
+
+def _chain_text(error):
+    import traceback
+
+    return "".join(traceback.format_exception(type(error), error, error.__traceback__))
+
+
+@pytest.mark.parametrize("status", [401, 402, 500])
+def test_http_error_chain_has_no_secret(status):
+    client = SwarmGatewayClient(SECRET_BASE)
+    with requests_mock.Mocker() as m:
+        m.register_uri(
+            requests_mock.ANY, requests_mock.ANY, status_code=status, json={}
+        )
+        with pytest.raises(requests.exceptions.HTTPError) as caught:
+            client.list_stamps()
+    text = _chain_text(caught.value)
+    for secret in ("SECRETPW", "QSECRET", "user:"):
+        assert secret not in text, text
+    assert str(status) in str(caught.value)
+
+
+def test_http_error_chain_kept_without_url_secrets():
+    client = SwarmGatewayClient("http://gw.example")
+    with requests_mock.Mocker() as m:
+        m.register_uri(requests_mock.ANY, requests_mock.ANY, status_code=500, json={})
+        with pytest.raises(requests.exceptions.HTTPError) as caught:
+            client.list_stamps()
+    assert isinstance(caught.value.__cause__, requests.exceptions.HTTPError)
+
+
+# A TLS failure keeps its diagnosis.
+TLS_FAILURE = (
+    "HTTPSConnectionPool(host='gw.example', port=443): Max retries exceeded "
+    "with url: /api/v1/stamps/ (Caused by SSLError(SSLCertVerificationError(1, "
+    "'[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get "
+    "local issuer certificate (_ssl.c:1006)')))"
+)
+
+
+def test_tls_failure_keeps_diagnosis():
+    error = requests.exceptions.SSLError(TLS_FAILURE)
+    raised = _raised("https://user:SECRETPW@gw.example", _list, error)
+    text = str(raised)
+    assert "SECRETPW" not in text and "user" not in text, text
+    assert "[SSL: CERTIFICATE_VERIFY_FAILED]" in text, text
+    assert "certificate verify failed" in text, text
+    assert "unable to get local issuer certificate" in text, text
+
+
+# A password with an unencoded "/", "#" or "?" moves the host for a URL
+# parser: the target then names no part of the URL.
+@pytest.mark.parametrize("separator", ["/", "#", "?"])
+def test_password_with_separator_names_no_url_part(separator):
+    base_url = f"http://admin:pa{separator}ss@gw.example"
+    error = requests.exceptions.ConnectionError(ABORTED)
+    text = str(_raised(base_url, _list, error))
+    assert "admin" not in text and "pa" not in text.split("(")[-1], text
+    assert "ss@" not in text, text
+    assert "(<gateway>/api/v1/stamps/)" in text, text

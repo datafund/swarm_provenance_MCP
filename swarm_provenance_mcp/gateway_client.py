@@ -3,8 +3,10 @@
 import base64
 import binascii
 import json
+import re
 import unicodedata
 from typing import Dict, List, Any, Optional
+from urllib.parse import urlsplit
 import requests
 from requests.exceptions import RequestException
 
@@ -317,7 +319,20 @@ _KNOWN_ERROR_PHRASES = (
     "Exceeded 30 redirects",
     "insufficient funds",
     "insufficient balance",
+    # TLS failures (from the ssl module, inside urllib3's text).
+    "certificate verify failed",
+    "unable to get local issuer certificate",
+    "self-signed certificate",
+    "self signed certificate",
+    "certificate has expired",
+    "Hostname mismatch",
+    "hostname mismatch",
+    "wrong version number",
 )
+
+# The ssl module's reason in brackets, such as "[SSL: WRONG_VERSION_NUMBER]".
+# Only capital letters, digits and underscores, so it cannot carry a URL.
+_SSL_REASON = re.compile(r"\[SSL: [A-Z0-9_]{1,64}\]")
 
 # Words _is_retryable_error looks for, without regard to case, in the text of
 # a request error that is not a ConnectionError or Timeout.
@@ -338,7 +353,29 @@ def _safe_base_url(url: str) -> str:
     safe = one_line(safe, 200).rstrip("/")
     if not safe or "@" in safe:
         return "<gateway>"
+    if "@" in url and _host_of(safe) != _host_after_last_at(url):
+        # A "/", "?" or "#" in the password moves the host for a URL parser,
+        # so the parsed host would be part of the credentials.
+        return "<gateway>"
     return safe
+
+
+def _host_of(safe: str) -> str:
+    """The host of a safe base URL (with or without a scheme), lower case."""
+    if "://" not in safe:
+        return safe.lower()
+    try:
+        return (urlsplit(safe).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def _host_after_last_at(url: str) -> str:
+    """The host as written after the last "@" in ``url``, lower case."""
+    tail = url.rsplit("@", 1)[1]
+    if tail.startswith("["):
+        return tail[1 : tail.find("]")].lower() if "]" in tail else ""
+    return re.split(r"[:/?#]", tail, maxsplit=1)[0].lower()
 
 
 def _rebuilt_error_text(error: Exception, text: str, base_url: str, url: str) -> str:
@@ -350,6 +387,7 @@ def _rebuilt_error_text(error: Exception, text: str, base_url: str, url: str) ->
     written, through repr() or percent-encoded.
     """
     found = [p for p in _KNOWN_ERROR_PHRASES if p in text]
+    found += list(dict.fromkeys(_SSL_REASON.findall(text)))
     phrases = [p for p in found if not any(p != q and p in q for q in found)]
     rebuilt_lower = " ".join(phrases).lower()
     for word in _RETRYABLE_WORDS:
@@ -467,16 +505,19 @@ class SwarmGatewayClient:
             # user:password. Name the URL without credentials or query.
             text = str(e).rsplit(" for url: ", 1)[0]
             text += f" for url: {url_without_userinfo(response.url)}"
+            # The original names the URL with its credentials and query: do
+            # not chain it when the base URL can hold them.
+            cause = None if _url_has_secret(self.base_url) else e
             # The reason phrase comes from the status line: cap it as well.
             message = one_line(text, 2 * MAX_ERROR_DETAIL_CHARS)
             if response.status_code == 402:
                 info = parse_payment_required(response)
                 if info["error"]:
                     message += f" — {one_line(info['error'], MAX_ERROR_DETAIL_CHARS)}"
-                raise PaymentRequiredError(message, info, response=response) from e
+                raise PaymentRequiredError(message, info, response=response) from cause
             if detail:
                 message += f" — {detail}"
-            raise requests.HTTPError(message, response=response) from e
+            raise requests.HTTPError(message, response=response) from cause
 
     def purchase_stamp(
         self,

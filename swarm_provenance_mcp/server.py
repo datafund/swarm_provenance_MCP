@@ -3650,15 +3650,17 @@ async def handle_upload_data(arguments: Dict[str, Any]) -> CallToolResult:
             # what was requested and shows no signature details.
             response_text += (
                 "\n\n🔐 Notary Signature:\n"
-                "   Requested: the gateway signs the document on upload.\n"
                 "   Not confirmed by this tool: the gateway's answer has no "
-                "signature details. To check, download the document with "
-                "download_data and read its signatures."
+                "signature details. To check, read the signatures entry of "
+                "the stored document (download_data returns it) and compare "
+                "its signer with the address that get_notary_info returns."
             )
 
         # Add validation warning if applicable
         if stamp_validation_failed:
-            response_text += f"\nNote: {validation_error_msg}"
+            # After the signature block, the note is a paragraph of its own.
+            separator = "\n\n" if sign else "\n"
+            response_text += f"{separator}Note: {validation_error_msg}"
 
         response_text += _format_hints(
             "download_data", ["upload_data", "check_stamp_health"]

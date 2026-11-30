@@ -8,6 +8,8 @@ confirm it, and it shows no signature details.
 
 from unittest.mock import patch
 
+import pytest
+
 from swarm_provenance_mcp.server import handle_upload_data
 
 STAMP_ID = "a" * 64
@@ -43,7 +45,6 @@ async def test_signed_upload_says_requested_and_not_confirmed():
 
     assert "Signing: notary (requested)" in text
     assert "🔐 Notary Signature:" in text
-    assert "Requested: the gateway signs the document on upload." in text
     assert "Not confirmed by this tool" in text
     assert "Signer" not in text
     assert f"Reference Hash: `{REFERENCE}`" in text
@@ -75,3 +76,102 @@ async def test_unsigned_upload_says_nothing_about_a_signature():
     assert "Notary Signature" not in text
     assert "Signing:" not in text
     assert "0xabc" not in text
+
+
+async def test_signed_upload_says_requested_once():
+    """The Signing line says "requested"; the signature block does not repeat it."""
+    text, _ = await _upload(_gateway_answer(), sign="notary")
+
+    assert text.count("requested") == 1
+    assert "Requested:" not in text
+
+
+async def test_signed_upload_says_how_to_check_the_signature():
+    text, _ = await _upload(_gateway_answer(), sign="notary")
+
+    block = text.split("🔐 Notary Signature:\n", 1)[1]
+    assert block.startswith(
+        "   Not confirmed by this tool: the gateway's answer has no signature "
+        "details. To check, read the signatures entry of the stored document "
+        "(download_data returns it) and compare its signer with the address "
+        "that get_notary_info returns.\n"
+    )
+
+
+async def test_stamp_note_after_signature_block_is_a_separate_paragraph():
+    """With a 404 stamp check, the note starts after a blank line."""
+    from requests import HTTPError, Response
+
+    response = Response()
+    response.status_code = 404
+    with patch("swarm_provenance_mcp.server.gateway_client") as gw:
+        gw.get_stamp_details.side_effect = HTTPError("404", response=response)
+        gw.upload_data.return_value = _gateway_answer()
+        result = await handle_upload_data(
+            {"data": SIGNED_INPUT, "stamp_id": STAMP_ID, "sign": "notary"}
+        )
+    text = result.content[0].text
+
+    assert not result.isError
+    assert (
+        "that get_notary_info returns.\n\nNote: Could not validate stamp "
+        f"{STAMP_ID} (it may be newly purchased)"
+    ) in text
+
+
+# The swarm_connect gateway's 400 answers to a signed upload it cannot sign
+# (app/api/endpoints/data.py and the error envelope in app/main.py, branch
+# dev): `detail` is an object with code, message and suggestion, and code and
+# message are repeated at the top level.
+def _gateway_400(code, message, suggestion):
+    return {
+        "detail": {"code": code, "message": message, "suggestion": suggestion},
+        "code": code,
+        "message": message,
+    }
+
+
+SIGNED_UPLOAD_400 = {
+    "INVALID_DOCUMENT_FORMAT": _gateway_400(
+        "INVALID_DOCUMENT_FORMAT",
+        "Document must have a 'data' field",
+        "Document must be JSON with a 'data' field: "
+        '{"data": {...}, "signatures": [...]}',
+    ),
+    "NOTARY_NOT_ENABLED": _gateway_400(
+        "NOTARY_NOT_ENABLED",
+        "Notary signing is not enabled. Set NOTARY_ENABLED=true.",
+        "Set NOTARY_ENABLED=true to enable notary signing",
+    ),
+    "NOTARY_NOT_CONFIGURED": _gateway_400(
+        "NOTARY_NOT_CONFIGURED",
+        "Notary signing is not configured. Set NOTARY_PRIVATE_KEY.",
+        "Set NOTARY_PRIVATE_KEY to configure the notary signing key",
+    ),
+}
+
+
+@pytest.mark.parametrize("code", sorted(SIGNED_UPLOAD_400))
+async def test_signed_upload_400_through_the_gateway_client(requests_mock, code):
+    """A 400 to a signed upload: an error that is not retryable, with the
+    gateway's message on one line and no _next hint."""
+    from swarm_provenance_mcp import server as srv
+
+    base = srv.gateway_client.base_url
+    body = SIGNED_UPLOAD_400[code]
+    requests_mock.get(f"{base}/api/v1/stamps/{STAMP_ID}", json={"usable": True})
+    post = requests_mock.post(f"{base}/api/v1/data/", status_code=400, json=body)
+
+    result = await handle_upload_data(
+        {"data": SIGNED_INPUT, "stamp_id": STAMP_ID, "sign": "notary"}
+    )
+    text = result.content[0].text
+    lines = text.splitlines()
+
+    assert post.called
+    assert result.isError
+    assert lines[0].startswith("Failed to upload data: 400 Client Error")
+    assert lines[0].endswith(f" — {body['message']}")
+    assert "retryable: false" in lines
+    assert not [line for line in lines if line.startswith("_next:")]
+    assert "Upload outcome unknown" not in text

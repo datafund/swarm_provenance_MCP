@@ -137,3 +137,19 @@ def test_skill_first_step_is_verification_with_the_demo_placeholder():
     )
     after = text.split(marker)[1].lstrip("\n")
     assert after.startswith("```") and "<REFERENCE>" in after.split("```")[1]
+
+
+def test_mcp_instructions_chain_workflows_list_stamps_and_approval():
+    text = srv.MCP_INSTRUCTIONS
+    blocks = [
+        b for b in text.split("\n\n") if b.startswith("CHAIN WORKFLOW — store")
+    ]
+    assert len(blocks) == 2
+    for block in blocks:
+        assert block.index("list_stamps") < block.index("purchase_stamp"), block
+        assert "approval" in block, block
+    spending = next(b for b in text.split("\n\n") if b.startswith("SPENDING:"))
+    for word in ("confirm: true", "quote_id", "CHAIN_REQUIRE_CONFIRM"):
+        assert word in spending
+    for tool in srv.SPENDING_CHAIN_TOOLS:
+        assert tool in spending, tool

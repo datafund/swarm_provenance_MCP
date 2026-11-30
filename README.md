@@ -164,7 +164,7 @@ When chain is enabled, additional tools become available: `chain_balance`, `chai
 ### Upgrading from a `.env` in the repository
 
 Earlier versions read `.env` from the working directory, so the old setup was
-`cp .env.example .env` in the repository plus `"cwd": "/path/to/swarm_provenance_mcp"`
+`cp .env.example .env` in the repository plus `"cwd": "/path/to/swarm_provenance_MCP"`
 in `claude_desktop_config.json`. That file is no longer read: after upgrading, the server
 starts with the defaults (no wallet, `CHAIN_ENABLED=false`) and only logs a warning.
 
@@ -798,7 +798,7 @@ cp .env.example ~/.config/swarm-provenance-mcp/.env
 {
   "mcpServers": {
     "swarm-provenance": {
-      "command": "/path/to/swarm_provenance_mcp/run.sh"
+      "command": "/path/to/swarm_provenance_MCP/run.sh"
     }
   }
 }
@@ -811,14 +811,14 @@ cp .env.example ~/.config/swarm-provenance-mcp/.env
 {
   "mcpServers": {
     "swarm-provenance": {
-      "command": "C:\\path\\to\\swarm_provenance_mcp\\venv\\Scripts\\python.exe",
+      "command": "C:\\path\\to\\swarm_provenance_MCP\\venv\\Scripts\\python.exe",
       "args": ["-m", "swarm_provenance_mcp.server"]
     }
   }
 }
 ```
 
-*Note: Replace `/path/to/swarm_provenance_mcp` with the actual path where you cloned the repository.*
+*Note: Replace `/path/to/swarm_provenance_MCP` with the actual path where you cloned the repository.*
 
 The `run.sh` launcher (macOS/Linux) starts the server from the repo's venv, with the repo as working directory. The working directory does not affect configuration: settings come from the env file described above, and a `.env` in the repository is no longer read (see [Upgrading from a `.env` in the repository](#upgrading-from-a-env-in-the-repository); the server logs a warning if it finds one). If the venv stops working — typically after moving or renaming the repo directory — it rebuilds it automatically. Make it executable once with `chmod +x run.sh`.
 
@@ -834,7 +834,7 @@ To enable blockchain anchoring, add an `"env"` block to the config. You can use 
 {
   "mcpServers": {
     "swarm-provenance": {
-      "command": "/path/to/swarm_provenance_mcp/run.sh",
+      "command": "/path/to/swarm_provenance_MCP/run.sh",
       "env": {
         "CHAIN_ENABLED": "true",
         "PROVENANCE_WALLET_KEY": "0x...your_private_key_here..."

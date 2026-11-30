@@ -3,14 +3,13 @@
 import base64
 import binascii
 import json
-import re
 import unicodedata
 from typing import Dict, List, Any, Optional
 import requests
 from requests.exceptions import RequestException
 
 from .config import settings
-from .redact import url_without_userinfo
+from .redact import rpc_host, url_without_userinfo
 from .untrusted import MAX_ERROR_DETAIL_CHARS, flatten, one_line
 
 # Longest gateway string value passed on to the server, in characters.
@@ -294,35 +293,75 @@ def _merge_gateway_fields(info: Dict[str, Any], src: Dict[str, Any]) -> None:
 ORIGIN_BOUND_HEADERS = ("X-Payment-Mode",)
 
 
-def _url_secrets(url: str) -> List[tuple]:
-    """(text, replacement) pairs for the parts of ``url`` that can hold a
-    secret: the ``user:password`` before the host, and the query and
-    fragment. The URL can be written with or without a scheme."""
-    start = url.find("://")
-    rest = url[start + 3 :] if start >= 0 else url
-    authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
-    pairs = []
-    if "@" in authority:
-        userinfo = authority.rsplit("@", 1)[0]
-        pairs.append((userinfo + "@", ""))
-        pairs.append((userinfo, "<credentials>"))
-        password = userinfo.partition(":")[2]
-        if password:
-            pairs.append((password, "<credentials>"))
-    for sep, name in (("?", "<query>"), ("#", "<fragment>")):
-        if sep in url:
-            secret = url.split(sep, 1)[1].split("#", 1)[0]
-            if secret:
-                pairs.append((secret, name))
-    return [(text, replacement) for text, replacement in pairs if text]
+# Phrases from requests and urllib3 error text that are kept when the text is
+# rebuilt without the gateway URL. They include every phrase the server's
+# error classifiers read (_is_ambiguous_write_error, _is_retryable_error,
+# _is_insufficient_funds_error), so a rebuilt text is classified the same.
+_KNOWN_ERROR_PHRASES = (
+    "Read timed out",
+    "Connection aborted",
+    "RemoteDisconnected",
+    "Connection refused",
+    "Connection reset",
+    "Max retries exceeded",
+    "Failed to establish a new connection",
+    "Failed to resolve",
+    "Name or service not known",
+    "nodename nor servname provided",
+    "Temporary failure in name resolution",
+    "timed out",
+    "No connection adapters were found",
+    "No scheme supplied",
+    "No host supplied",
+    "Failed to parse",
+    "Exceeded 30 redirects",
+    "insufficient funds",
+    "insufficient balance",
+)
+
+# Words _is_retryable_error looks for, without regard to case, in the text of
+# a request error that is not a ConnectionError or Timeout.
+_RETRYABLE_WORDS = ("timeout", "connection", "connect")
 
 
-def _mask_url_secrets(text: str, url: str) -> str:
-    """``text`` with the credentials, query and fragment of ``url`` masked
-    wherever they appear, whatever the shape of the URL around them."""
-    for secret, replacement in _url_secrets(url):
-        text = text.replace(secret, replacement)
-    return text
+def _url_has_secret(url: str) -> bool:
+    """Whether ``url`` can hold credentials, a query or a fragment. Any "@",
+    "?" or "#" counts, wherever it is."""
+    return any(c in url for c in "@?#")
+
+
+def _safe_base_url(url: str) -> str:
+    """The base URL without credentials, query or fragment, for error text.
+    The host alone when it has no scheme; "<gateway>" when neither can be
+    read safely."""
+    safe = url_without_userinfo(url, "") or rpc_host(url) or ""
+    safe = one_line(safe, 200).rstrip("/")
+    if not safe or "@" in safe:
+        return "<gateway>"
+    return safe
+
+
+def _rebuilt_error_text(error: Exception, text: str, base_url: str, url: str) -> str:
+    """Error text built only from safe parts: the exception class, the known
+    phrases found in ``text``, and the request URL without credentials,
+    query or fragment.
+
+    ``text`` is not searched for the secret: requests can quote the URL as
+    written, through repr() or percent-encoded.
+    """
+    found = [p for p in _KNOWN_ERROR_PHRASES if p in text]
+    phrases = [p for p in found if not any(p != q and p in q for q in found)]
+    rebuilt_lower = " ".join(phrases).lower()
+    for word in _RETRYABLE_WORDS:
+        if word in text.lower() and word not in rebuilt_lower:
+            phrases.append(word)
+            rebuilt_lower += " " + word
+    description = "; ".join(phrases) or "request failed"
+    path = ""
+    if isinstance(url, str) and url.startswith(base_url):
+        path = url[len(base_url) :]
+    target = _safe_base_url(base_url) + one_line(path, 200)
+    return f"{type(error).__name__}: {description} ({target})"
 
 
 class _GatewaySession(requests.Session):
@@ -332,10 +371,10 @@ class _GatewaySession(requests.Session):
     (``should_strip_auth``): another host, port or scheme counts as another
     origin, except an http to https upgrade on the same host.
 
-    The text of a request error has the gateway URL's credentials, query and
-    fragment masked (``base_url``): requests quotes the whole URL when it
-    cannot send to it, for example without a scheme or with an unsupported
-    one.
+    When ``base_url`` has credentials, a query or a fragment, the text of a
+    request error is rebuilt from safe parts (``_rebuilt_error_text``):
+    requests quotes the URL in its error text, as written, through repr() or
+    percent-encoded. Otherwise the text is left as it is.
     """
 
     def __init__(self, base_url: str = ""):
@@ -346,12 +385,13 @@ class _GatewaySession(requests.Session):
         try:
             return super().request(method, url, *args, **kwargs)
         except RequestException as e:
-            text = str(e)
-            masked = _mask_url_secrets(text, self.base_url)
-            if masked != text:
+            # GatewayAnswerUnreadable carries only this module's own text.
+            if _url_has_secret(self.base_url) and not isinstance(
+                e, GatewayAnswerUnreadable
+            ):
                 # Same exception, same type: only its text changes. The
                 # chained cause can quote the URL as well, so drop it.
-                e.args = (masked,)
+                e.args = (_rebuilt_error_text(e, str(e), self.base_url, url),)
                 e.__cause__ = None
                 e.__suppress_context__ = True
             raise

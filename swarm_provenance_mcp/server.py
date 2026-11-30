@@ -1652,6 +1652,9 @@ def _free_tier_option() -> str:
 # and the SDK does too unless raw: true, which uploads a JSON document without
 # base64 wrapping. This server uploads the data as given.
 # The SDK client has no method that extends a stamp, so extend names the CLI.
+# CLI v0.12.0 (the release; tag = main) has stamps extend with a required
+# --amount and a client without x402, so a paid extend needs a newer CLI. Its
+# upload already pays with --x402, so the upload line has no such caveat.
 # --gateway-url and gatewayUrl: the CLI's and the SDK's default is the
 # production gateway, which may not be the one that sent the 402. Their default
 # x402 network is Base Sepolia (CLI X402_NETWORK, CLI docs/x402-setup.md), so
@@ -1671,8 +1674,8 @@ _UPLOAD_ELSEWHERE = (
 _EXTEND_ELSEWHERE = (
     "For paid use, extend the stamp with the Swarm Provenance CLI instead "
     "of this server: swarm-prov-upload --gateway-url <gateway URL> --x402 "
-    "stamps extend <stamp_id> (set the network and wallet as its "
-    "docs/x402-setup.md says).\n"
+    "stamps extend <stamp_id> (it needs a CLI release newer than 0.12.0; "
+    "set the network and wallet as its docs/x402-setup.md says).\n"
 )
 
 

@@ -1007,8 +1007,8 @@ PAID_ELSEWHERE_279 = {
     "extend_stamp": (
         "For paid use, extend the stamp with the Swarm Provenance CLI instead "
         "of this server: swarm-prov-upload --gateway-url <gateway URL> --x402 "
-        "stamps extend <stamp_id> (set the network and wallet as its "
-        "docs/x402-setup.md says).\n"
+        "stamps extend <stamp_id> (it needs a CLI release newer than 0.12.0; "
+        "set the network and wallet as its docs/x402-setup.md says).\n"
     ),
 }
 
@@ -1071,6 +1071,17 @@ class TestPaidElsewherePointer279:
         assert "))" not in line
         assert "payment.network" not in line
         assert "README" not in line
+
+    def test_extend_needs_a_cli_newer_than_0_12_0(self):
+        # CLI v0.12.0 stamps extend takes --amount only and no x402 client.
+        line = _pointer_line(format_payment_required(_info(), "extend_stamp"))
+        assert "it needs a CLI release newer than 0.12.0" in line
+
+    @pytest.mark.parametrize("tool", ["purchase_stamp", "upload_data"])
+    def test_upload_pointer_has_no_cli_version_caveat(self, tool):
+        # CLI v0.12.0 upload already pays with --x402.
+        line = _pointer_line(format_payment_required(_info(), tool))
+        assert "0.12.0" not in line
 
     def test_no_sdk_pointer_for_extend(self):
         # The SDK client has no method that extends a stamp.
@@ -1145,6 +1156,7 @@ class TestPaidElsewhereDocs279:
         section = section.split("\n\n", 1)[0]
         cli = "swarm-prov-upload --gateway-url <gateway URL> --x402 "
         assert cli + "stamps extend <stamp_id>" in section
+        assert "CLI release newer than 0.12.0" in section
         assert cli + "upload --file <path>" in section
         assert "docs/x402-setup.md" in section
         assert "`gatewayUrl` set to `<gateway URL>`" in section
@@ -1161,6 +1173,7 @@ class TestPaidElsewhereDocs279:
         cli = "swarm-prov-upload --gateway-url <gateway URL> --x402 "
         assert cli + "upload --file <path>" in rows[0]
         assert cli + "stamps extend <stamp_id>" in rows[0]
+        assert "CLI release newer than 0.12.0" in rows[0]
         assert "docs/x402-setup.md" in rows[0]
         assert "`gatewayUrl` set to `<gateway URL>`" in rows[0]
         assert "differs between SDK releases" in rows[0]

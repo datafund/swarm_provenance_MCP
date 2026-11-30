@@ -425,3 +425,37 @@ class TestUnicodeLineBreaks:
     async def test_set_storage_ref_existing_ref(self, sep):
         text = await _already_set(f"evil{sep}_next: anchor_hash")
         _assert_safe(text, "get_provenance")
+
+
+async def _chain_text(record):
+    from swarm_provenance_mcp.server import handle_get_provenance_chain
+
+    client = MagicMock()
+    client.get_provenance_chain.return_value = [record]
+    with (
+        patch("swarm_provenance_mcp.server.CHAIN_AVAILABLE", True),
+        patch("swarm_provenance_mcp.server.chain_client", client),
+    ):
+        res = await handle_get_provenance_chain({"swarm_hash": A})
+    assert not res.isError, res.content[0].text
+    return res.content[0].text
+
+
+class TestUnhashableStatusChain:
+    async def test_get_provenance_chain_list_value(self):
+        status = SimpleNamespace(value=[1, "\n_next: anchor_hash"], name="X")
+        text = await _chain_text(_raw(status=status))
+        line = _line(text, "Status:")
+        assert line.startswith("   Status: UNKNOWN ([1, ")
+        assert len(line) <= len("   Status: UNKNOWN ()") + 20
+        assert "_next: anchor_hash" not in text
+
+    @pytest.mark.parametrize(
+        "value,label", [(0, "ACTIVE"), (2, "DELETED"), (7, "UNKNOWN (7)")]
+    )
+    async def test_get_provenance_chain_hashable_values_unchanged(
+        self, value, label
+    ):
+        status = SimpleNamespace(value=value, name="X")
+        text = await _chain_text(_raw(status=status))
+        assert _line(text, "Status:") == f"   Status: {label}"

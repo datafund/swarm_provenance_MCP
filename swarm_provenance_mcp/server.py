@@ -3785,6 +3785,16 @@ def _more_note(items: Sequence[Any], indent: str = "     ") -> str:
     return f"\n{indent}... and {extra} more not shown" if extra > 0 else ""
 
 
+def _chain_status_label(labels: Dict[int, str], value: Any) -> str:
+    """The label for a chain-supplied status value, or "UNKNOWN (value)"
+    through _gw when it is not a known status (an unhashable one too)."""
+    try:
+        label = labels.get(value)
+    except TypeError:
+        label = None
+    return label if label is not None else f"UNKNOWN ({_gw(value, 20)})"
+
+
 def _is_chain_hash(value: Any) -> bool:
     """Whether a chain-supplied value is a 64-character hex hash string."""
     return (
@@ -5343,13 +5353,7 @@ async def handle_get_provenance(arguments: Dict[str, Any]) -> CallToolResult:
             1: "RESTRICTED — data access is restricted",
             2: "DELETED — data marked as deleted",
         }
-        status_value = record.status.value
-        try:
-            status_text = status_labels.get(status_value)
-        except TypeError:  # an unhashable value is not a known status
-            status_text = None
-        if status_text is None:
-            status_text = f"UNKNOWN ({_gw(status_value, 20)})"
+        status_text = _chain_status_label(status_labels, record.status.value)
 
         response_text = f"⛓️  Provenance Record\n\n"
         response_text += f"   Swarm Hash: {clean_hash}\n"
@@ -5998,9 +6002,7 @@ async def handle_get_provenance_chain(arguments: Dict[str, Any]) -> CallToolResu
                 break
 
             node = _chain_hash(record.data_hash)
-            status_text = status_labels.get(
-                record.status.value, f"UNKNOWN ({_gw(record.status.value, 20)})"
-            )
+            status_text = _chain_status_label(status_labels, record.status.value)
 
             response_text += f"\n\n{node}\n" if i else f"\n{node}\n"
             response_text += f"   Owner: {_chain_address(record.owner)}\n"

@@ -997,8 +997,9 @@ _UPLOAD_ELSEWHERE_279 = (
     "Provenance CLI or SDK instead of this server: CLI swarm-prov-upload "
     "--gateway-url <gateway URL> --x402 upload --file <path> (it buys a stamp "
     "and uploads; set the network and wallet as its docs/x402-setup.md says), "
-    "or SDK @datafund/swarm-provenance (ProvenanceClient with the payment "
-    "option).\n"
+    "or SDK @datafund/swarm-provenance (ProvenanceClient with gatewayUrl set "
+    "to <gateway URL> and the payment option; set payment.network as its "
+    "README says).\n"
 )
 PAID_ELSEWHERE_279 = {
     "purchase_stamp": _UPLOAD_ELSEWHERE_279,
@@ -1062,6 +1063,9 @@ class TestPaidElsewherePointer279:
         line = _pointer_line(format_payment_required(_info(), tool))
         assert "@datafund/swarm-provenance" in line
         assert "ProvenanceClient" in line
+        # The same gateway that sent the 402, not the SDK's default (#285).
+        assert "gatewayUrl set to <gateway URL>" in line
+        assert "set payment.network as its README says" in line
 
     def test_no_sdk_pointer_for_extend(self):
         # The SDK client has no method that extends a stamp.
@@ -1125,6 +1129,8 @@ class TestPaidElsewhereDocs279:
         assert "cannot pay x402 requests" in top
         assert "swarm-prov-upload --x402" in top
         assert "@datafund/swarm-provenance" in top
+        assert "`gatewayUrl`" in top
+        assert "`payment.network`" in top
 
     def test_readme_402_section_names_the_pointer(self):
         readme = (_REPO / "README.md").read_text(encoding="utf-8")
@@ -1134,6 +1140,8 @@ class TestPaidElsewhereDocs279:
         assert cli + "stamps extend <stamp_id>" in section
         assert cli + "upload --file <path>" in section
         assert "docs/x402-setup.md" in section
+        assert "`gatewayUrl` set to `<gateway URL>`" in section
+        assert "`payment.network`" in section
         assert "@datafund/swarm-provenance" in section
 
     def test_skills_has_a_402_row(self):
@@ -1146,6 +1154,8 @@ class TestPaidElsewhereDocs279:
         assert cli + "upload --file <path>" in rows[0]
         assert cli + "stamps extend <stamp_id>" in rows[0]
         assert "docs/x402-setup.md" in rows[0]
+        assert "`gatewayUrl` set to `<gateway URL>`" in rows[0]
+        assert "`payment.network`" in rows[0]
         # Every full CLI command in the row names the gateway.
         assert "swarm-prov-upload --x402 upload" not in rows[0]
 

@@ -1648,18 +1648,23 @@ def _free_tier_option() -> str:
 
 
 # The CLI and SDK can pay x402 (#279). Their operations are similar to this
-# server's tools, not the same: both wrap the data in provenance metadata.
+# server's tools, not the same: the CLI wraps the data in provenance metadata,
+# and the SDK does too unless raw: true, which uploads a JSON document without
+# base64 wrapping. This server uploads the data as given.
 # The SDK client has no method that extends a stamp, so extend names the CLI.
-# --gateway-url: the CLI's default is the production gateway, which may not be
-# the one that sent the 402. Its default X402_NETWORK is base-sepolia, so the
-# network setting is part of the pointer (CLI docs/x402-setup.md).
+# --gateway-url and gatewayUrl: the CLI's and the SDK's default is the
+# production gateway, which may not be the one that sent the 402. Their default
+# x402 network is base-sepolia (CLI X402_NETWORK, SDK payment.network), so the
+# network setting is part of the pointer (CLI docs/x402-setup.md, SDK README).
+# The placeholder stays: the configured gateway URL may hold secrets.
 _UPLOAD_ELSEWHERE = (
     "For paid use, run a similar operation from start to end with the Swarm "
     "Provenance CLI or SDK instead of this server: CLI swarm-prov-upload "
     "--gateway-url <gateway URL> --x402 upload --file <path> (it buys a stamp "
     "and uploads; set the network and wallet as its docs/x402-setup.md says), "
-    "or SDK @datafund/swarm-provenance (ProvenanceClient with the payment "
-    "option).\n"
+    "or SDK @datafund/swarm-provenance (ProvenanceClient with gatewayUrl set "
+    "to <gateway URL> and the payment option; set payment.network as its "
+    "README says).\n"
 )
 _EXTEND_ELSEWHERE = (
     "For paid use, extend the stamp with the Swarm Provenance CLI instead "

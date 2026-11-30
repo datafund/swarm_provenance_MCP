@@ -330,7 +330,42 @@ class TestToolExecution:
         assert "INVALID_DOCUMENT_FORMAT" in description
         assert "NOTARY_NOT_ENABLED" in description
         assert "NOTARY_NOT_CONFIGURED" in description
+        assert "JSON_TOO_DEEP" in description
         assert "application/json" in description
+
+    # The four 400 refusals that sign=notary adds (swarm_connect
+    # app/api/endpoints/data.py, branch dev), #282.
+    SIGN_400_CODES = (
+        "INVALID_DOCUMENT_FORMAT",
+        "JSON_TOO_DEEP",
+        "NOTARY_NOT_ENABLED",
+        "NOTARY_NOT_CONFIGURED",
+    )
+
+    async def test_upload_data_sign_description_matches_the_result(self, server):
+        """Issue #282: the description says what the tool confirms in the
+        same words as the signed upload result."""
+        description = await self._upload_sign_description(server)
+        assert "verifiable proof" not in description
+        assert (
+            "The gateway signs the document on upload and refuses the upload "
+            "if it cannot sign."
+        ) in description
+        assert (
+            "Not confirmed by this tool: the gateway's answer has no signature "
+            "details. To check, read the signatures entry of the stored "
+            "document (download_data returns it) and compare its signer with "
+            "the address that get_notary_info returns."
+        ) in description
+
+    @pytest.mark.parametrize("doc", ["README.md", "CLAUDE.md"])
+    def test_docs_name_every_sign_400_code(self, doc):
+        """Issue #282: the README and CLAUDE.md name all four codes."""
+        from pathlib import Path
+
+        text = (Path(__file__).resolve().parents[1] / doc).read_text()
+        for code in self.SIGN_400_CODES:
+            assert f"400 `{code}`" in text, code
 
     async def test_upload_data_signed_output_describes_stored_document(
         self, server, mock_gateway_client

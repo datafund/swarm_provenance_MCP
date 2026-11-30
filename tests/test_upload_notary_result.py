@@ -100,6 +100,37 @@ async def test_signed_upload_says_how_to_check_the_signature():
     )
 
 
+# The whole result of a signed upload, captured from the code before #282, so
+# the shared wording of the sign description does not change the result.
+SIGNED_RESULT_GOLDEN = (
+    "🎉 Data uploaded successfully to Swarm!\n\n"
+    "📄 Upload Details:\n"
+    "   Size: 36 bytes (before signing)\n"
+    "   Content Type: application/json (signed document)\n"
+    f"   Stamp Used: `{STAMP_ID}`\n"
+    "   Signing: notary (requested)\n\n"
+    "🔗 Retrieval Information:\n"
+    f"   Reference Hash: `{REFERENCE}`\n"
+    "   💡 Copy this reference hash to download your data later using the "
+    "'download_data' tool.\n\n"
+    "🔐 Notary Signature:\n"
+    "   The gateway signs the document on upload and refuses the upload if it "
+    "cannot sign.\n"
+    "   Not confirmed by this tool: the gateway's answer has no signature "
+    "details. To check, read the signatures entry of the stored document "
+    "(download_data returns it) and compare its signer with the address that "
+    "get_notary_info returns.\n\n"
+    "_next: download_data\n"
+    "_related: upload_data, check_stamp_health"
+)
+
+
+async def test_signed_upload_result_is_unchanged():
+    text, _ = await _upload(_gateway_answer(), sign="notary")
+
+    assert text == SIGNED_RESULT_GOLDEN
+
+
 async def test_stamp_note_after_signature_block_is_a_separate_paragraph():
     """With a 404 stamp check, the note starts after a blank line."""
     from requests import HTTPError, Response
@@ -150,15 +181,27 @@ SIGNED_UPLOAD_400 = {
         "Notary signing is not configured. Set NOTARY_PRIVATE_KEY.",
         "Set NOTARY_PRIVATE_KEY to configure the notary signing key",
     ),
+    # The notary's depth limit, NOTARY_MAX_JSON_DEPTH: 64 by default, set by
+    # the gateway operator (#282).
+    "JSON_TOO_DEEP": _gateway_400(
+        "JSON_TOO_DEEP",
+        "Document nests objects and arrays too deeply. "
+        "Maximum depth is 64 levels.",
+        "Flatten the document: nest objects and arrays at most 64 levels deep",
+    ),
 }
+
+# The refusals of a document the notary cannot sign: the notary is on, so
+# get_notary_info would not help.
+DOCUMENT_CODES = ("INVALID_DOCUMENT_FORMAT", "JSON_TOO_DEEP")
 
 
 @pytest.mark.parametrize("code", sorted(SIGNED_UPLOAD_400))
 async def test_signed_upload_400_through_the_gateway_client(requests_mock, code):
     """A 400 to a signed upload: an error that is not retryable, with the
     gateway's message on one line. When the notary is off, _next points at
-    get_notary_info, which reports the notary's state; a document in the
-    wrong format gets no _next."""
+    get_notary_info, which reports the notary's state; a document the notary
+    cannot sign (wrong format, or nested too deeply) gets no _next."""
     from swarm_provenance_mcp import server as srv
 
     base = srv.gateway_client.base_url
@@ -178,7 +221,7 @@ async def test_signed_upload_400_through_the_gateway_client(requests_mock, code)
     assert lines[0].endswith(f" — {body['message']}")
     assert "retryable: false" in lines
     expected_next = ["_next: get_notary_info"]
-    if code == "INVALID_DOCUMENT_FORMAT":
+    if code in DOCUMENT_CODES:
         expected_next = []
     assert [line for line in lines if line.startswith("_next:")] == expected_next
     assert "Upload outcome unknown" not in text

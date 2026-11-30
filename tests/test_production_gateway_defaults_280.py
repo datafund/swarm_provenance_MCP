@@ -154,6 +154,11 @@ def test_integration_module_uses_the_test_gateway():
         "https://provenance-gateway.datafund.io.:443/api",
         "http://user:pw@provenance-gateway.datafund.io",
         "  https://provenance-gateway.datafund.io  ",
+        # No scheme: urllib3 still reads the host, so this fails closed.
+        "provenance-gateway.datafund.io",
+        # urlsplit reads host "x" here, but requests sends it to production.
+        "https://provenance-gateway.datafund.io\\@x/p",
+        "https://gw.example\\@provenance-gateway.datafund.io",
     ],
 )
 def test_production_spellings_are_recognised(url):
@@ -169,7 +174,6 @@ def test_production_spellings_are_recognised(url):
         "http://localhost:8000",
         "https://gw.example",
         "https://provenance-gateway.datafund.io.example",
-        "provenance-gateway.datafund.io",
         "",
         "http://[::1",
     ],
@@ -184,7 +188,7 @@ def test_other_urls_are_not_production(url):
     "value, allowed", [("1", True), (" 1 ", True), ("", False), ("0", False),
                        ("true", False), (None, False)]
 )
-def test_production_opt_in_needs_exactly_1(value, allowed):
+def test_production_opt_in_is_1_ignoring_spaces(value, allowed):
     from tests.gateway_guard import ALLOW_PRODUCTION_ENV, production_allowed
 
     environ = {} if value is None else {ALLOW_PRODUCTION_ENV: value}
@@ -200,6 +204,40 @@ def test_refusal_names_the_opt_in_but_not_the_url():
     assert "secret" not in message
     assert production_refusal("X", url, {ALLOW_PRODUCTION_ENV: "1"}) is None
     assert production_refusal("X", CLOSED_PORT, {}) is None
+
+
+def test_refusal_says_the_opt_in_is_read_from_the_environment():
+    from tests.gateway_guard import production_refusal
+
+    message = production_refusal("X", PRODUCTION_URL, {})
+    assert "in the environment, not in the env file" in message
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        REPO_ROOT / "user-tests" / "README.md",
+        USER_TESTS_SCRIPT,
+        REPO_ROOT / "TESTING.md",
+        REPO_ROOT / "CLAUDE.md",
+    ],
+    ids=lambda p: p.name,
+)
+def test_docs_say_the_opt_in_is_environment_only(path):
+    text = path.read_text(encoding="utf-8")
+    assert "SWARM_TEST_ALLOW_PRODUCTION=1" in text
+    assert "in the environment, not in the env file" in text
+    assert "exactly 1" not in text
+
+
+@pytest.mark.parametrize(
+    "path", [REPO_ROOT / "user-tests" / "README.md", USER_TESTS_SCRIPT],
+    ids=lambda p: p.name,
+)
+def test_user_tests_docs_show_a_command_that_works(path):
+    text = path.read_text(encoding="utf-8")
+    assert "python -m user-tests" not in text
+    assert "python user-tests/test_full_provenance_workflow.py" in text
 
 
 # --- The test run fails closed -----------------------------------------------
@@ -258,6 +296,23 @@ def test_production_stays_blocked_in_a_normal_run(blocked_production_requests):
     blocked_production_requests.clear()
 
 
+def test_blocked_request_report_hides_userinfo_and_query(
+    blocked_production_requests,
+):
+    import requests
+
+    url = "https://user:secret@provenance-gateway.datafund.io/a/b?token=q#f"
+    with pytest.raises(RuntimeError, match="production gateway") as excinfo:
+        requests.get(url, timeout=1)
+    expected = f"GET {PRODUCTION_URL}/a/b"
+    assert blocked_production_requests == [expected]
+    blocked_production_requests.clear()
+    message = str(excinfo.value)
+    assert expected in message
+    for secret in ("user", "secret", "token", "?", "#"):
+        assert secret not in message
+
+
 # --- The live UX audit in user-tests/ ----------------------------------------
 
 
@@ -307,3 +362,11 @@ def test_user_tests_script_refuses_before_any_request(tmp_path, gateway):
     assert proc.returncode != 0
     assert "SWARM_GATEWAY_URL" in proc.stderr
     assert "Health Check" not in proc.stdout
+
+
+def test_guard_docstring_matches_the_opt_in_rule():
+    from tests import gateway_guard
+
+    doc = gateway_guard.production_allowed.__doc__
+    assert "exactly" not in doc
+    assert "ignoring surrounding spaces" in doc

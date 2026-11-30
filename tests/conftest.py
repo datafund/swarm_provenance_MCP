@@ -14,9 +14,9 @@ create stamps or upload data through the default ``SWARM_GATEWAY_URL``.
   it, even if the test swallows the exception.
 * The run fails closed: if ``SWARM_TEST_GATEWAY_URL`` names the production
   gateway, pytest stops with a usage error unless
-  ``SWARM_TEST_ALLOW_PRODUCTION=1`` is also set. Only both together let
-  requests reach production. ``tests/gateway_guard.py`` decides which URLs
-  count as production.
+  ``SWARM_TEST_ALLOW_PRODUCTION=1`` is also set in the environment (not in
+  the env file). Only both together let requests reach production.
+  ``tests/gateway_guard.py`` decides which URLs count as production.
 """
 
 import os
@@ -24,7 +24,11 @@ import os
 import pytest
 import requests.adapters
 
-from tests.gateway_guard import is_production_gateway, production_refusal
+from tests.gateway_guard import (
+    is_production_gateway,
+    production_refusal,
+    url_label,
+)
 
 LOCAL_TEST_GATEWAY_URL = "http://127.0.0.1:9"
 
@@ -49,10 +53,11 @@ _original_send = requests.adapters.HTTPAdapter.send
 
 def _guarded_send(self, request, *args, **kwargs):
     if is_production_gateway(request.url) and not PRODUCTION_REQUESTS_ALLOWED:
-        _blocked_requests.append(f"{request.method} {request.url}")
+        # The prepared URL keeps userinfo and the query; report neither.
+        attempt = f"{request.method} {url_label(request.url)}"
+        _blocked_requests.append(attempt)
         raise ProductionGatewayBlocked(
-            f"test tried to reach the production gateway: {request.method} "
-            f"{request.url}"
+            f"test tried to reach the production gateway: {attempt}"
         )
     return _original_send(self, request, *args, **kwargs)
 

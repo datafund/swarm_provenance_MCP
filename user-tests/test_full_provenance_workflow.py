@@ -1,13 +1,13 @@
 """End-to-end provenance workflow — UX audit test.
 
 Run: CHAIN_ENABLED=true python user-tests/test_full_provenance_workflow.py
-  or: CHAIN_ENABLED=true python -m user-tests.test_full_provenance_workflow
 
 Requires: pip install -e .
           SWARM_GATEWAY_URL in the environment or ~/.config/swarm-provenance-mcp/.env
           (a .env in the repo is not read). The audit buys real stamps, so it
           refuses to start without SWARM_GATEWAY_URL, and refuses the
-          production gateway unless SWARM_TEST_ALLOW_PRODUCTION=1 is also set.
+          production gateway unless SWARM_TEST_ALLOW_PRODUCTION=1 is also set
+          in the environment, not in the env file.
           Optionally: CHAIN_ENABLED=true, PROVENANCE_WALLET_KEY=0x...
 """
 

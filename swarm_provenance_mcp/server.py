@@ -491,6 +491,19 @@ The health_check tool reports gateway connectivity and connection status.
 # Values accepted for upload_data's sign argument (the schema's enum).
 UPLOAD_SIGN_METHODS = frozenset({"notary"})
 
+# What a signed upload does and what the tool confirms. The upload result and
+# the sign description share these words (#282).
+NOTARY_SIGNS_TEXT = (
+    "The gateway signs the document on upload and refuses the upload if it "
+    "cannot sign."
+)
+NOTARY_NOT_CONFIRMED_TEXT = (
+    "Not confirmed by this tool: the gateway's answer has no signature "
+    "details. To check, read the signatures entry of the stored document "
+    "(download_data returns it) and compare its signer with the address that "
+    "get_notary_info returns."
+)
+
 # Validation patterns
 STAMP_ID_PATTERN = re.compile(r"^[a-fA-F0-9]{64}$")
 REFERENCE_HASH_PATTERN = re.compile(r"^[a-fA-F0-9]{64}$")
@@ -2257,12 +2270,20 @@ def create_server() -> Server:
                         "sign": {
                             "type": "string",
                             "description": (
-                                "Signing method for provenance. Use 'notary' to have the gateway sign the data at upload time, which creates a verifiable proof of upload. "
+                                "Signing method for provenance. Use 'notary' to have "
+                                "the gateway sign the data. "
+                                f"{NOTARY_SIGNS_TEXT} {NOTARY_NOT_CONFIRMED_TEXT} "
                                 "Call get_notary_info first to check that signing is available. "
                                 'With notary, data must be a JSON object with a top-level "data" field, for example {"data": {...}, "signatures": []}. '
                                 '"signatures" is optional and must be an array. The gateway adds its signature to it. '
-                                "Plain text or JSON without a \"data\" field fails with 400 INVALID_DOCUMENT_FORMAT. "
-                                "If the notary is off, the gateway returns 400 NOTARY_NOT_ENABLED or NOTARY_NOT_CONFIGURED. "
+                                "sign=notary adds these 400 refusals: "
+                                "INVALID_DOCUMENT_FORMAT when data is not a JSON "
+                                "object with a \"data\" field, or \"signatures\" is "
+                                "not an array; JSON_TOO_DEEP when objects and arrays "
+                                "in the whole document nest deeper than the "
+                                "gateway's limit; NOTARY_NOT_ENABLED or "
+                                "NOTARY_NOT_CONFIGURED when the notary is off. "
+                                "A signing failure inside the gateway returns 500. "
                                 "The stored document is larger than your input, and its content type is always application/json. "
                                 "Omit sign for an unsigned upload."
                             ),
@@ -3704,12 +3725,8 @@ async def handle_upload_data(arguments: Dict[str, Any]) -> CallToolResult:
             # what was requested and shows no signature details.
             response_text += (
                 "\n\n🔐 Notary Signature:\n"
-                "   The gateway signs the document on upload and refuses the "
-                "upload if it cannot sign.\n"
-                "   Not confirmed by this tool: the gateway's answer has no "
-                "signature details. To check, read the signatures entry of "
-                "the stored document (download_data returns it) and compare "
-                "its signer with the address that get_notary_info returns."
+                f"   {NOTARY_SIGNS_TEXT}\n"
+                f"   {NOTARY_NOT_CONFIRMED_TEXT}"
             )
 
         # Add validation warning if applicable

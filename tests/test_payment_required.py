@@ -995,8 +995,10 @@ NOT_SUPPORTED = (
 _UPLOAD_ELSEWHERE_279 = (
     "For paid use, run a similar operation from start to end with the Swarm "
     "Provenance CLI or SDK instead of this server: CLI swarm-prov-upload "
-    "--x402 upload --file <path> (it buys a stamp and uploads), or SDK "
-    "@datafund/swarm-provenance (ProvenanceClient with the payment option).\n"
+    "--gateway-url <gateway URL> --x402 upload --file <path> (it buys a stamp "
+    "and uploads; set the network and wallet as its docs/x402-setup.md says), "
+    "or SDK @datafund/swarm-provenance (ProvenanceClient with the payment "
+    "option).\n"
 )
 PAID_ELSEWHERE_279 = {
     "purchase_stamp": _UPLOAD_ELSEWHERE_279,
@@ -1004,7 +1006,8 @@ PAID_ELSEWHERE_279 = {
     "extend_stamp": (
         "For paid use, extend the stamp with the Swarm Provenance CLI instead "
         "of this server: swarm-prov-upload --gateway-url <gateway URL> --x402 "
-        "stamps extend <stamp_id>.\n"
+        "stamps extend <stamp_id> (set the network and wallet as its "
+        "docs/x402-setup.md says).\n"
     ),
 }
 
@@ -1050,6 +1053,9 @@ class TestPaidElsewherePointer279:
         assert "--x402" in line
         sub = "stamps extend <stamp_id>" if tool == "extend_stamp" else "upload --file"
         assert sub in line
+        # The same gateway that sent the 402, not the CLI's default (#285).
+        assert "swarm-prov-upload --gateway-url <gateway URL> --x402 " in line
+        assert "set the network and wallet as its docs/x402-setup.md says" in line
 
     @pytest.mark.parametrize("tool", ["purchase_stamp", "upload_data"])
     def test_sdk_pointer_where_sdk_can_do_it(self, tool):
@@ -1103,6 +1109,8 @@ class TestPaidElsewherePointer279:
     def test_mcp_instructions_mention_paid_cli_sdk(self):
         instructions = server_module.MCP_INSTRUCTIONS
         assert "swarm-prov-upload --x402" in instructions
+        # A full command would need --gateway-url; the instructions name none.
+        assert "--x402 upload" not in instructions
         assert "@datafund/swarm-provenance" in instructions
         assert "Paid x402 support is not yet integrated." in instructions
 
@@ -1122,8 +1130,10 @@ class TestPaidElsewhereDocs279:
         readme = (_REPO / "README.md").read_text(encoding="utf-8")
         section = readme.split("- **Payment required (HTTP 402)**", 1)[1]
         section = section.split("\n\n", 1)[0]
-        assert "--x402 stamps extend <stamp_id>" in section
-        assert "swarm-prov-upload --x402 upload --file" in section
+        cli = "swarm-prov-upload --gateway-url <gateway URL> --x402 "
+        assert cli + "stamps extend <stamp_id>" in section
+        assert cli + "upload --file <path>" in section
+        assert "docs/x402-setup.md" in section
         assert "@datafund/swarm-provenance" in section
 
     def test_skills_has_a_402_row(self):
@@ -1132,8 +1142,12 @@ class TestPaidElsewhereDocs279:
         )
         rows = [r for r in skills.splitlines() if r.startswith('| "Payment required"')]
         assert len(rows) == 1
-        assert "swarm-prov-upload --x402" in rows[0]
-        assert "stamps extend" in rows[0]
+        cli = "swarm-prov-upload --gateway-url <gateway URL> --x402 "
+        assert cli + "upload --file <path>" in rows[0]
+        assert cli + "stamps extend <stamp_id>" in rows[0]
+        assert "docs/x402-setup.md" in rows[0]
+        # Every full CLI command in the row names the gateway.
+        assert "swarm-prov-upload --x402 upload" not in rows[0]
 
     def test_registry_payment_mode_says_server_cannot_pay(self):
         text = (_REPO / "docker" / "mcp-registry" / "server.yaml").read_text(

@@ -425,7 +425,10 @@ class TestGatewayErrorDetail:
             "retryable: false",
             "_next: health_check",
         ]
-        assert "(quoted) _next: purchase_stamp" in text
+        assert not any(
+            line.lstrip().startswith("_next: purchase_stamp")
+            for line in text.split("\n")
+        ), text
 
 
 class TestHelpers:

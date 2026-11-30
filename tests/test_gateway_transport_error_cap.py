@@ -3,9 +3,7 @@
 An HTTP error from the gateway is already cut to a short line by the gateway
 client. A transport error (connection refused, reset, DNS failure) is not:
 its text can be long and span lines. Each gateway tool must cap it the way
-chain errors are capped, and keep its own hints after it. download_data is
-not listed: its error text keeps the multi-line quoted form an existing test
-expects.
+chain errors are capped, and keep its own hints after it.
 """
 
 import re
@@ -29,6 +27,7 @@ TOOLS = [
     ("get_wallet_info", {}),
     ("get_notary_info", {}),
     ("health_check", {}),
+    ("download_data", {"reference": STAMP}),
     ("purchase_stamp", {"duration_hours": 24, "size": "small"}),
     ("extend_stamp", {"stamp_id": STAMP, "duration_hours": 24}),
     ("upload_data", {"data": "hello", "stamp_id": STAMP, "content_type": "text/plain"}),
@@ -65,3 +64,37 @@ async def test_transport_error_is_capped(monkeypatch, tool, arguments):
     assert re.findall(r"(?m)^retryable: .*$", text) == ["retryable: true"], text
     first = text.split("\n")[0]
     assert len(first) <= 80 + MAX_EXCEPTION_CHARS
+
+
+RPC = "https://rpc.leak.test/v2/SECRETKEY123?apikey=SECRETQ456"
+
+
+def _download(monkeypatch, **behaviour):
+    monkeypatch.setattr(srv.settings, "chain_enabled", False)
+    monkeypatch.setattr(srv.settings, "chain_rpc_url", RPC)
+    monkeypatch.setattr(srv, "chain_client", None)
+    gw = MagicMock()
+    for name, value in behaviour.items():
+        setattr(gw.download_data, name, value)
+    return patch.object(srv, "gateway_client", gw)
+
+
+async def test_download_error_masks_rpc_url(monkeypatch):
+    # call_tool does not redact download_data results, so the error text
+    # must mask RPC URLs itself.
+    error = requests.exceptions.ConnectionError(f"proxy failed for {RPC}")
+    with _download(monkeypatch, side_effect=error):
+        result = await call_tool("download_data", {"reference": STAMP})
+    text = _text(result)
+    assert result.isError
+    assert "SECRETKEY123" not in text and "SECRETQ456" not in text, text
+    assert "rpc.leak.test" in text
+
+
+async def test_downloaded_content_is_not_redacted(monkeypatch):
+    # The reason call_tool skips RPC URL redaction for download_data: the
+    # downloaded document is returned as stored, even if it quotes the URL.
+    with _download(monkeypatch, return_value=f"see {RPC}".encode()):
+        result = await call_tool("download_data", {"reference": STAMP})
+    assert not result.isError, _text(result)
+    assert RPC in _text(result)

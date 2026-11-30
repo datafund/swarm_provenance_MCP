@@ -3996,7 +3996,7 @@ async def handle_download_data(arguments: Dict[str, Any]) -> CallToolResult:
         response = getattr(e, "response", None)
         if response is not None and response.status_code == 404:
             return _download_not_found(clean_reference)
-        error_msg = f"Failed to download data: {str(e)}"
+        error_msg = f"Failed to download data: {_exc_text(e)}"
         logger.error(error_msg)
         return CallToolResult(
             content=[

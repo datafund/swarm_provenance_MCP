@@ -662,7 +662,7 @@ Text that anyone can write is treated as data, not instructions: `download_data`
 
 #### RPC address redaction
 
-An RPC URL can carry an API key in its path or query. Chain tool results show the configured RPC URLs as scheme, host and port only. In server logs, RPC URLs in error text are cut the same way: credentials, path and query are removed and scheme, host and port are kept. Connection labels in log messages show the host only. The gateway URL appears in the start-up log and in `health_check` without credentials, query or fragment. Faucet and explorer links are not changed.
+An RPC URL can carry an API key in its path or query. Chain tool results show the configured RPC URLs as scheme, host and port only. In server logs, RPC URLs in error text are cut the same way: credentials, path and query are removed and scheme, host and port are kept. Connection labels in log messages show the host only. The gateway URL appears in the start-up log and in `health_check` without credentials, query or fragment. Request errors never include the gateway URL's credentials, query or fragment. Faucet and explorer links are not changed.
 
 #### Chain ID pinning
 

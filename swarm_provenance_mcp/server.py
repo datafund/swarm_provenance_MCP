@@ -403,6 +403,10 @@ This software is in beta and provided as-is, without warranties of any kind. On-
 
 PAYMENT MODEL:
 This server uses the free tier by default (rate limit: 3 write requests/minute, reads unlimited). Paid x402 support is not yet integrated.
+For paid use, run a similar operation from start to end with the Swarm \
+Provenance CLI (swarm-prov-upload) or the TypeScript SDK \
+(@datafund/swarm-provenance) instead of this server. The 402 result gives \
+the full command, including --gateway-url.
 
 STAMP OWNERSHIP:
 - purchase_stamp creates public stamps (accessMode: "shared"). Any gateway user can upload to them, so utilization is unpredictable. Suitable for testing and small workloads.
@@ -1644,6 +1648,48 @@ def _free_tier_option() -> str:
     )
 
 
+# The CLI and SDK can pay x402 (#279). Their operations are similar to this
+# server's tools, not the same: the CLI wraps the data in provenance metadata,
+# and the SDK does too unless raw: true, which uploads a JSON document without
+# base64 wrapping. This server uploads the data as given.
+# The SDK client has no method that extends a stamp, so extend names the CLI.
+# CLI v0.12.0 (the release; tag = main) has stamps extend with a required
+# --amount and a client without x402, so it cannot pay; no newer release
+# exists yet, so the line names the development branch (verified 2026-11-30). Its
+# upload already pays with --x402, so the upload line has no such caveat.
+# --gateway-url and gatewayUrl: the CLI's and the SDK's default is the
+# production gateway, which may not be the one that sent the 402. Their default
+# x402 network is Base Sepolia (CLI X402_NETWORK, CLI docs/x402-setup.md), so
+# the network setting is part of the pointer. The SDK's network option differs
+# between releases: 0.6.1 (main) takes a CAIP-2 id plus v1Network, development
+# also takes 'base' or 'base-sepolia'. So the pointer names no SDK values.
+# The placeholder stays: the configured gateway URL may hold secrets.
+_UPLOAD_ELSEWHERE = (
+    "For paid use, run a similar operation from start to end with the Swarm "
+    "Provenance CLI or SDK instead of this server: CLI swarm-prov-upload "
+    "--gateway-url <gateway URL> --x402 upload --file <path> (it buys a stamp "
+    "and uploads; set the network and wallet as its docs/x402-setup.md says), "
+    "or SDK @datafund/swarm-provenance (ProvenanceClient with gatewayUrl set "
+    "to <gateway URL> and the payment option; set the payment network to the "
+    "gateway's network, whose format depends on the SDK version).\n"
+)
+_EXTEND_ELSEWHERE = (
+    "For paid use, extend the stamp with the Swarm Provenance CLI instead "
+    "of this server: swarm-prov-upload --gateway-url <gateway URL> --x402 "
+    "stamps extend <stamp_id> --duration-hours <hours> (the released CLI "
+    "0.12.0 cannot pay for an extension, so install the CLI from its "
+    "development branch; set the network and wallet as its "
+    "docs/x402-setup.md says).\n"
+)
+
+
+def _paid_elsewhere_line(action: str) -> str:
+    """The line that names the CLI or SDK for paid use of ``action``."""
+    if action == "extend_stamp":
+        return _EXTEND_ELSEWHERE
+    return _UPLOAD_ELSEWHERE
+
+
 def format_payment_required(payment_info: Dict[str, Any], action: str) -> str:
     """Explain an HTTP 402 Payment Required from the gateway.
 
@@ -1682,6 +1728,7 @@ def format_payment_required(payment_info: Dict[str, Any], action: str) -> str:
     msg += (
         "\nPaid x402 access is not supported by this server yet, so it cannot "
         "pay for this request.\n"
+        f"{_paid_elsewhere_line(action)}"
         "\nOptions:\n"
         "   1. Ask the gateway operator which access options exist for this "
         "operation, for example whether its free tier covers it.\n"

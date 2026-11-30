@@ -28,7 +28,7 @@ env:
     default: "small"
     required: false
   PAYMENT_MODE:
-    description: "Gateway payment tier (free = rate-limited free tier, 3 write req/min)"
+    description: "Gateway payment tier (free = rate-limited free tier, 3 write req/min). This server cannot pay x402 requests; for paid use, see the README"
     default: "free"
     required: false
   MAX_STAMP_DURATION_HOURS:

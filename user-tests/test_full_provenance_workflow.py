@@ -26,6 +26,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 from swarm_provenance_mcp.config import settings  # noqa: E402
+from swarm_provenance_mcp.redact import url_without_userinfo  # noqa: E402
 from tests.gateway_guard import production_refusal  # noqa: E402
 
 
@@ -776,7 +777,7 @@ async def run_audit():
     print("\n" + "=" * 72)
     print("  PROVENANCE UX AUDIT — End-to-End Workflow Test")
     print("=" * 72)
-    print(f"\n  Gateway:  {settings.swarm_gateway_url}")
+    print(f"\n  Gateway:  {url_without_userinfo(settings.swarm_gateway_url)}")
     print(f"  Chain:    {'enabled' if settings.chain_enabled else 'disabled'}")
     print(f"  Chain OK: {CHAIN_AVAILABLE}")
     print(f"  Wallet:   {'configured' if chain_client else 'not configured'}")
@@ -916,7 +917,7 @@ def write_report(results: List[StepResult]):
     lines.append("# UX Audit Report — End-to-End Provenance Workflow")
     lines.append("")
     lines.append(f"**Date:** {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')}")
-    lines.append(f"**Gateway:** {settings.swarm_gateway_url}")
+    lines.append(f"**Gateway:** {url_without_userinfo(settings.swarm_gateway_url)}")
     lines.append(f"**Chain:** {'enabled' if settings.chain_enabled else 'disabled'} ({settings.chain_name})")
     lines.append(f"**Wallet:** {'configured' if chain_client else 'not configured'}")
     lines.append("")

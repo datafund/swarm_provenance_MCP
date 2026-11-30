@@ -285,10 +285,8 @@ def test_production_stays_blocked_in_a_normal_run(blocked_production_requests):
     import requests
 
     from tests import conftest
-    from tests.gateway_guard import is_production_gateway
 
-    if is_production_gateway(conftest.TEST_GATEWAY_URL):
-        pytest.skip("this run targets the production gateway on purpose")
+    conftest.skip_if_production_run()
     assert not conftest.PRODUCTION_REQUESTS_ALLOWED
     with pytest.raises(RuntimeError, match="production gateway"):
         requests.get(f"{PRODUCTION_URL}./", timeout=1)
@@ -301,6 +299,9 @@ def test_blocked_request_report_hides_userinfo_and_query(
 ):
     import requests
 
+    from tests import conftest
+
+    conftest.skip_if_production_run()
     url = "https://user:secret@provenance-gateway.datafund.io/a/b?token=q#f"
     with pytest.raises(RuntimeError, match="production gateway") as excinfo:
         requests.get(url, timeout=1)
@@ -398,3 +399,129 @@ def test_user_tests_script_refuses_before_loading_the_server(tmp_path):
     assert "swarm_provenance_mcp.server" not in imported
     assert "swarm_provenance_mcp.chain" not in imported
     assert not any("127.0.0.1" in ln or "RPC" in ln for ln in other), other
+
+
+# --- Review round 2 ----------------------------------------------------------
+
+
+_PRODUCTION_REQUEST_TESTS = [
+    (
+        "tests.test_install_and_release_safety",
+        "TestTestsStayOffProduction.test_default_gateway_url_is_not_production",
+        False,
+    ),
+    (
+        "tests.test_install_and_release_safety",
+        "TestTestsStayOffProduction.test_requests_to_production_gateway_are_blocked",
+        True,
+    ),
+    (
+        "tests.test_production_gateway_defaults_280",
+        "test_production_stays_blocked_in_a_normal_run",
+        True,
+    ),
+    (
+        "tests.test_production_gateway_defaults_280",
+        "test_blocked_request_report_hides_userinfo_and_query",
+        True,
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "module_name, qualname, takes_blocked_list",
+    _PRODUCTION_REQUEST_TESTS,
+    ids=[q.rsplit(".", 1)[-1] for _, q, _ in _PRODUCTION_REQUEST_TESTS],
+)
+def test_guard_tests_skip_in_an_opted_in_run(
+    monkeypatch, module_name, qualname, takes_blocked_list
+):
+    """In a run that may reach production on purpose, the tests that check
+    the guard skip instead of failing or sending a real request."""
+    import importlib
+
+    import requests.adapters
+
+    from tests import conftest
+
+    sent = []
+
+    def fake_send(self, request, *args, **kwargs):
+        sent.append(request.url)
+        raise RuntimeError("fake adapter: no network")
+
+    # Replace the transport too, so nothing can leave this machine even
+    # though the simulated opt-in turns the guard off.
+    fake_send.blocks_production_gateway = True
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", fake_send)
+    monkeypatch.setattr(conftest, "PRODUCTION_REQUESTS_ALLOWED", True)
+
+    target = importlib.import_module(module_name)
+    owner, _, name = qualname.rpartition(".")
+    test = getattr(getattr(target, owner)() if owner else target, name)
+    with pytest.raises(pytest.skip.Exception):
+        test([]) if takes_blocked_list else test()
+    assert sent == []
+
+
+def test_backslash_refusal_says_the_url_may_be_invalid():
+    from tests.gateway_guard import production_refusal
+
+    message = production_refusal("X", "https://gw.example\\@other.example", {})
+    assert "names the production gateway or is not a valid URL" in message
+    plain = production_refusal("X", PRODUCTION_URL, {})
+    assert "names the production gateway." in plain
+    assert "not a valid URL" not in plain
+
+
+@pytest.mark.parametrize(
+    "url, label",
+    [
+        ("https://u:p@h.example:8443/a/b;s=1?q=2#f", "https://h.example/a/b"),
+        ("https://h.example/a;jsessionid=x", "https://h.example/a"),
+        ("http://h.example", "http://h.example"),
+    ],
+)
+def test_url_label_keeps_scheme_host_and_path_only(url, label):
+    from tests.gateway_guard import url_label
+
+    assert url_label(url) == label
+
+
+def test_user_tests_report_hides_gateway_userinfo(tmp_path, monkeypatch):
+    import shutil
+
+    from swarm_provenance_mcp.config import settings
+
+    copy = tmp_path / "audit.py"
+    shutil.copy(USER_TESTS_SCRIPT, copy)
+    spec = importlib.util.spec_from_file_location("user_tests_report_280", copy)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(
+        settings, "swarm_gateway_url", "http://user:secret@127.0.0.1:9/gw?k=v"
+    )
+    module.write_report([])
+    report = (tmp_path / "UX_AUDIT_REPORT.md").read_text()
+    assert "**Gateway:** http://127.0.0.1:9/gw" in report
+    assert "secret" not in report and "k=v" not in report
+
+
+def test_user_tests_banner_hides_gateway_userinfo(tmp_path):
+    """The audit's start-up banner. The gateway is a closed local port, so the
+    health check fails and the audit stops before it writes its report."""
+    assert hasattr(_load_user_tests_module(), "gateway_choice_refusal")
+    proc = subprocess.run(
+        [sys.executable, str(USER_TESTS_SCRIPT)],
+        cwd=REPO_ROOT,
+        env=_offline_env(
+            HOME=str(tmp_path),
+            XDG_CONFIG_HOME=str(tmp_path),
+            SWARM_GATEWAY_URL="http://user:secret@127.0.0.1:9",
+        ),
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert "Gateway:  http://127.0.0.1:9" in proc.stdout, proc.stdout
+    assert "secret" not in proc.stdout + proc.stderr

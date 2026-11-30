@@ -81,6 +81,16 @@ def pytest_addoption(parser):
     )
 
 
+def skip_if_production_run():
+    """Skip a test that checks the guard when this run may reach production.
+
+    In such a run the guard is off on purpose, so a test that sends a request
+    to production to see it blocked would really send it.
+    """
+    if PRODUCTION_REQUESTS_ALLOWED:
+        pytest.skip("this run targets the production gateway on purpose")
+
+
 def pytest_configure(config):
     if _PRODUCTION_REFUSAL:
         raise pytest.UsageError(_PRODUCTION_REFUSAL)

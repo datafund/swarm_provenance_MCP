@@ -52,14 +52,15 @@ def is_production_gateway(url: str) -> bool:
 
 
 def url_label(url: str) -> str:
-    """``url`` as scheme, host and path only: no userinfo, port, query or
-    fragment, which can hold credentials."""
+    """``url`` as scheme, host and path only: no userinfo, port, ``;params``,
+    query or fragment, which can hold credentials."""
     try:
         parts = urlsplit(url)
         host = parts.hostname or ""
     except ValueError:
         return "<unparsable URL>"
-    return f"{parts.scheme}://{host}{parts.path}"
+    path = parts.path.split(";", 1)[0]
+    return f"{parts.scheme}://{host}{path}"
 
 
 def production_allowed(environ: Optional[Mapping[str, str]] = None) -> bool:
@@ -80,8 +81,12 @@ def production_refusal(
     """
     if not is_production_gateway(url) or production_allowed(environ):
         return None
+    # A backslash URL counts as production even when its host does not.
+    what = "the production gateway"
+    if "\\" in url:
+        what += " or is not a valid URL"
     return (
-        f"{name} names the production gateway. Tests and test scripts do not "
+        f"{name} names {what}. Tests and test scripts do not "
         f"use it unless you also set {ALLOW_PRODUCTION_ENV}=1 in the environment, "
         "not in the env file. Each run can buy real stamps."
     )

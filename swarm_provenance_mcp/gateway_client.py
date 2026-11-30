@@ -3,12 +3,15 @@
 import base64
 import binascii
 import json
+import re
+import unicodedata
 from typing import Dict, List, Any, Optional
+from urllib.parse import urlsplit
 import requests
 from requests.exceptions import RequestException
 
 from .config import settings
-from .redact import url_without_userinfo
+from .redact import rpc_host, url_without_userinfo
 from .untrusted import MAX_ERROR_DETAIL_CHARS, flatten, one_line
 
 # Longest gateway string value passed on to the server, in characters.
@@ -30,6 +33,27 @@ def _clean_strings(value: Any) -> Any:
     if isinstance(value, list):
         return [_clean_strings(v) for v in value]
     return value
+
+
+# Unicode categories refused in content_type: control characters (Cc) and
+# the line and paragraph separators (Zl, Zp).
+_REFUSED_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})
+
+
+def check_content_type(content_type: Any) -> str:
+    """``content_type`` if it is text with no control character, else
+    ValueError. It becomes a part header of the upload: a line break would
+    add headers or move its own text into the file content. Control
+    characters (C0, DEL and C1) and the Unicode line and paragraph
+    separators are refused."""
+    if not isinstance(content_type, str) or any(
+        unicodedata.category(c) in _REFUSED_CATEGORIES for c in content_type
+    ):
+        raise ValueError(
+            "content_type must be a MIME type such as application/json, "
+            "without control characters or line breaks"
+        )
+    return content_type
 
 
 class GatewayAnswerUnreadable(requests.exceptions.InvalidJSONError):
@@ -271,13 +295,144 @@ def _merge_gateway_fields(info: Dict[str, Any], src: Dict[str, Any]) -> None:
 ORIGIN_BOUND_HEADERS = ("X-Payment-Mode",)
 
 
+# Phrases from requests and urllib3 error text that are kept when the text is
+# rebuilt without the gateway URL. They include every phrase the server's
+# error classifiers read (_is_ambiguous_write_error, _is_retryable_error,
+# _is_insufficient_funds_error), so a rebuilt text is classified the same.
+_KNOWN_ERROR_PHRASES = (
+    "Read timed out",
+    "Connection aborted",
+    "RemoteDisconnected",
+    "Connection refused",
+    "Connection reset",
+    "Max retries exceeded",
+    "Failed to establish a new connection",
+    "Failed to resolve",
+    "Name or service not known",
+    "nodename nor servname provided",
+    "Temporary failure in name resolution",
+    "timed out",
+    "No connection adapters were found",
+    "No scheme supplied",
+    "No host supplied",
+    "Failed to parse",
+    "Exceeded 30 redirects",
+    "insufficient funds",
+    "insufficient balance",
+    # TLS failures (from the ssl module, inside urllib3's text).
+    "certificate verify failed",
+    "unable to get local issuer certificate",
+    "self-signed certificate",
+    "self signed certificate",
+    "certificate has expired",
+    "Hostname mismatch",
+    "hostname mismatch",
+    "wrong version number",
+)
+
+# The ssl module's reason in brackets, such as "[SSL: WRONG_VERSION_NUMBER]".
+# Only capital letters, digits and underscores, so it cannot carry a URL.
+_SSL_REASON = re.compile(r"\[SSL: [A-Z0-9_]{1,64}\]")
+
+# Words _is_retryable_error looks for, without regard to case, in the text of
+# a request error that is not a ConnectionError or Timeout.
+_RETRYABLE_WORDS = ("timeout", "connection", "connect")
+
+
+def _url_has_secret(url: str) -> bool:
+    """Whether ``url`` can hold credentials, a query or a fragment. Any "@",
+    "?" or "#" counts, wherever it is."""
+    return any(c in url for c in "@?#")
+
+
+def _safe_base_url(url: str) -> str:
+    """The base URL without credentials, query or fragment, for error text.
+    The host alone when it has no scheme; "<gateway>" when neither can be
+    read safely."""
+    safe = url_without_userinfo(url, "") or rpc_host(url) or ""
+    safe = one_line(safe, 200).rstrip("/")
+    if not safe or "@" in safe:
+        return "<gateway>"
+    if "@" in url and _host_of(safe) != _host_after_last_at(url):
+        # A "/", "?" or "#" in the password moves the host for a URL parser,
+        # so the parsed host would be part of the credentials.
+        return "<gateway>"
+    return safe
+
+
+def _host_of(safe: str) -> str:
+    """The host of a safe base URL (with or without a scheme), lower case."""
+    if "://" not in safe:
+        return safe.lower()
+    try:
+        return (urlsplit(safe).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def _host_after_last_at(url: str) -> str:
+    """The host as written after the last "@" in ``url``, lower case."""
+    tail = url.rsplit("@", 1)[1]
+    if tail.startswith("["):
+        return tail[1 : tail.find("]")].lower() if "]" in tail else ""
+    return re.split(r"[:/?#]", tail, maxsplit=1)[0].lower()
+
+
+def _rebuilt_error_text(error: Exception, text: str, base_url: str, url: str) -> str:
+    """Error text built only from safe parts: the exception class, the known
+    phrases found in ``text``, and the request URL without credentials,
+    query or fragment.
+
+    ``text`` is not searched for the secret: requests can quote the URL as
+    written, through repr() or percent-encoded.
+    """
+    found = [p for p in _KNOWN_ERROR_PHRASES if p in text]
+    found += list(dict.fromkeys(_SSL_REASON.findall(text)))
+    phrases = [p for p in found if not any(p != q and p in q for q in found)]
+    rebuilt_lower = " ".join(phrases).lower()
+    for word in _RETRYABLE_WORDS:
+        if word in text.lower() and word not in rebuilt_lower:
+            phrases.append(word)
+            rebuilt_lower += " " + word
+    description = "; ".join(phrases) or "request failed"
+    path = ""
+    if isinstance(url, str) and url.startswith(base_url):
+        path = url[len(base_url) :]
+    target = _safe_base_url(base_url) + one_line(path, 200)
+    return f"{type(error).__name__}: {description} ({target})"
+
+
 class _GatewaySession(requests.Session):
     """Session that drops ORIGIN_BOUND_HEADERS on a cross-origin redirect.
 
     Uses requests' own test for dropping Authorization
     (``should_strip_auth``): another host, port or scheme counts as another
     origin, except an http to https upgrade on the same host.
+
+    When ``base_url`` has credentials, a query or a fragment, the text of a
+    request error is rebuilt from safe parts (``_rebuilt_error_text``):
+    requests quotes the URL in its error text, as written, through repr() or
+    percent-encoded. Otherwise the text is left as it is.
     """
+
+    def __init__(self, base_url: str = ""):
+        super().__init__()
+        self.base_url = base_url
+
+    def request(self, method, url, *args, **kwargs):
+        try:
+            return super().request(method, url, *args, **kwargs)
+        except RequestException as e:
+            # GatewayAnswerUnreadable carries only this module's own text.
+            if _url_has_secret(self.base_url) and not isinstance(
+                e, GatewayAnswerUnreadable
+            ):
+                # Same exception, same type: only its text changes. The
+                # chained cause can quote the URL as well, so drop it.
+                e.args = (_rebuilt_error_text(e, str(e), self.base_url, url),)
+                e.__cause__ = None
+                e.__suppress_context__ = True
+            raise
 
     def send(self, request, **kwargs):
         """Send, and turn a failure to receive the body into
@@ -308,7 +463,7 @@ class SwarmGatewayClient:
             base_url: Override the default gateway URL from settings
         """
         self.base_url = (base_url or settings.swarm_gateway_url).rstrip("/")
-        self.session = _GatewaySession()
+        self.session = _GatewaySession(self.base_url)
         self.session.headers.update(
             {
                 "Content-Type": "application/json",
@@ -346,16 +501,23 @@ class SwarmGatewayClient:
         try:
             response.raise_for_status()
         except requests.HTTPError as e:
+            # requests ends the text with the full URL, including
+            # user:password. Name the URL without credentials or query.
+            text = str(e).rsplit(" for url: ", 1)[0]
+            text += f" for url: {url_without_userinfo(response.url)}"
+            # The original names the URL with its credentials and query: do
+            # not chain it when the base URL can hold them.
+            cause = None if _url_has_secret(self.base_url) else e
             # The reason phrase comes from the status line: cap it as well.
-            message = one_line(str(e), 2 * MAX_ERROR_DETAIL_CHARS)
+            message = one_line(text, 2 * MAX_ERROR_DETAIL_CHARS)
             if response.status_code == 402:
                 info = parse_payment_required(response)
                 if info["error"]:
                     message += f" — {one_line(info['error'], MAX_ERROR_DETAIL_CHARS)}"
-                raise PaymentRequiredError(message, info, response=response) from e
+                raise PaymentRequiredError(message, info, response=response) from cause
             if detail:
                 message += f" — {detail}"
-            raise requests.HTTPError(message, response=response) from e
+            raise requests.HTTPError(message, response=response) from cause
 
     def purchase_stamp(
         self,
@@ -474,6 +636,7 @@ class SwarmGatewayClient:
             raise ValueError(
                 f"Data size {len(data_bytes)} bytes exceeds 4KB limit (4096 bytes). Larger uploads are not currently supported."
             )
+        check_content_type(content_type)
 
         url = f"{self.base_url}/api/v1/data/"
 

@@ -250,15 +250,19 @@ class SpendGuard:
         """Replace a reservation with the receipt's actual cost (L2 gas plus
         the L1 data fee when the receipt reports one), if known."""
         try:
-            actual = int(receipt["gasUsed"]) * int(receipt["effectiveGasPrice"])
-        except (KeyError, TypeError, ValueError):
+            figures = [int(receipt["gasUsed"]), int(receipt["effectiveGasPrice"])]
+        except (KeyError, TypeError, ValueError, OverflowError):
             return  # keep the worst case
         l1_fee = receipt.get("l1Fee") if hasattr(receipt, "get") else None
+        l1 = 0
         if l1_fee is not None:
             try:
-                actual += int(l1_fee, 16) if isinstance(l1_fee, str) else int(l1_fee)
-            except (TypeError, ValueError):
+                l1 = int(l1_fee, 16) if isinstance(l1_fee, str) else int(l1_fee)
+            except (TypeError, ValueError, OverflowError):
                 return  # unreadable: keep the worst case
+        if min(figures + [l1]) < 0:
+            return  # the endpoint's figures; a cost is never negative
+        actual = figures[0] * figures[1] + l1
         with self._lock:
             # The actual cost, even above the reservation (an L1 fee spike
             # beyond the allowance must still be counted).

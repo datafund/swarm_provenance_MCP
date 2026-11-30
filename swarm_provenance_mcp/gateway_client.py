@@ -3,6 +3,7 @@
 import base64
 import binascii
 import json
+import re
 import unicodedata
 from typing import Dict, List, Any, Optional
 import requests
@@ -293,13 +294,67 @@ def _merge_gateway_fields(info: Dict[str, Any], src: Dict[str, Any]) -> None:
 ORIGIN_BOUND_HEADERS = ("X-Payment-Mode",)
 
 
+def _url_secrets(url: str) -> List[tuple]:
+    """(text, replacement) pairs for the parts of ``url`` that can hold a
+    secret: the ``user:password`` before the host, and the query and
+    fragment. The URL can be written with or without a scheme."""
+    start = url.find("://")
+    rest = url[start + 3 :] if start >= 0 else url
+    authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
+    pairs = []
+    if "@" in authority:
+        userinfo = authority.rsplit("@", 1)[0]
+        pairs.append((userinfo + "@", ""))
+        pairs.append((userinfo, "<credentials>"))
+        password = userinfo.partition(":")[2]
+        if password:
+            pairs.append((password, "<credentials>"))
+    for sep, name in (("?", "<query>"), ("#", "<fragment>")):
+        if sep in url:
+            secret = url.split(sep, 1)[1].split("#", 1)[0]
+            if secret:
+                pairs.append((secret, name))
+    return [(text, replacement) for text, replacement in pairs if text]
+
+
+def _mask_url_secrets(text: str, url: str) -> str:
+    """``text`` with the credentials, query and fragment of ``url`` masked
+    wherever they appear, whatever the shape of the URL around them."""
+    for secret, replacement in _url_secrets(url):
+        text = text.replace(secret, replacement)
+    return text
+
+
 class _GatewaySession(requests.Session):
     """Session that drops ORIGIN_BOUND_HEADERS on a cross-origin redirect.
 
     Uses requests' own test for dropping Authorization
     (``should_strip_auth``): another host, port or scheme counts as another
     origin, except an http to https upgrade on the same host.
+
+    The text of a request error has the gateway URL's credentials, query and
+    fragment masked (``base_url``): requests quotes the whole URL when it
+    cannot send to it, for example without a scheme or with an unsupported
+    one.
     """
+
+    def __init__(self, base_url: str = ""):
+        super().__init__()
+        self.base_url = base_url
+
+    def request(self, method, url, *args, **kwargs):
+        try:
+            return super().request(method, url, *args, **kwargs)
+        except RequestException as e:
+            text = str(e)
+            masked = _mask_url_secrets(text, self.base_url)
+            if masked != text:
+                # Same exception, same type: only its text changes. The
+                # chained cause can quote the URL as well, so drop it.
+                e.args = (masked,)
+                e.__cause__ = None
+                e.__suppress_context__ = True
+            raise
 
     def send(self, request, **kwargs):
         """Send, and turn a failure to receive the body into
@@ -330,7 +385,7 @@ class SwarmGatewayClient:
             base_url: Override the default gateway URL from settings
         """
         self.base_url = (base_url or settings.swarm_gateway_url).rstrip("/")
-        self.session = _GatewaySession()
+        self.session = _GatewaySession(self.base_url)
         self.session.headers.update(
             {
                 "Content-Type": "application/json",
@@ -368,8 +423,8 @@ class SwarmGatewayClient:
         try:
             response.raise_for_status()
         except requests.HTTPError as e:
-            # requests ends the text with the full URL, user:password
-            # included: name the URL without them (nor the query).
+            # requests ends the text with the full URL, including
+            # user:password. Name the URL without credentials or query.
             text = str(e).rsplit(" for url: ", 1)[0]
             text += f" for url: {url_without_userinfo(response.url)}"
             # The reason phrase comes from the status line: cap it as well.

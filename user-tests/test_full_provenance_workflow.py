@@ -5,7 +5,9 @@ Run: CHAIN_ENABLED=true python user-tests/test_full_provenance_workflow.py
 
 Requires: pip install -e .
           SWARM_GATEWAY_URL in the environment or ~/.config/swarm-provenance-mcp/.env
-          (defaults to production gateway; a .env in the repo is not read)
+          (a .env in the repo is not read). The audit buys real stamps, so it
+          refuses to start without SWARM_GATEWAY_URL, and refuses the
+          production gateway unless SWARM_TEST_ALLOW_PRODUCTION=1 is also set.
           Optionally: CHAIN_ENABLED=true, PROVENANCE_WALLET_KEY=0x...
 """
 
@@ -40,6 +42,33 @@ from swarm_provenance_mcp.server import (
     chain_client,
 )
 from swarm_provenance_mcp.config import settings
+from tests.gateway_guard import production_refusal  # noqa: E402
+
+
+def gateway_choice_refusal(
+    url: str, explicit: bool, environ: Optional[Dict[str, str]] = None
+) -> Optional[str]:
+    """Why the audit must not run against ``url``, or None when it may.
+
+    ``explicit`` says whether SWARM_GATEWAY_URL was set in the environment or
+    the env file, rather than taken from the built-in default.
+    """
+    if not explicit:
+        return (
+            "Set SWARM_GATEWAY_URL to the gateway to audit, in the environment "
+            "or the env file. This audit buys real stamps, so it does not use "
+            "the default gateway."
+        )
+    return production_refusal("SWARM_GATEWAY_URL", url, environ)
+
+
+def require_gateway_choice() -> None:
+    """Exit before any request unless the gateway was chosen on purpose."""
+    message = gateway_choice_refusal(
+        settings.swarm_gateway_url, "swarm_gateway_url" in settings.model_fields_set
+    )
+    if message:
+        raise SystemExit(message)
 
 
 # ---------------------------------------------------------------------------
@@ -736,6 +765,7 @@ async def step_wallet_write_workflow(results: List[StepResult], swarm_hash: str)
 
 async def run_audit():
     """Run the full end-to-end provenance workflow audit."""
+    require_gateway_choice()
     print("\n" + "=" * 72)
     print("  PROVENANCE UX AUDIT — End-to-End Workflow Test")
     print("=" * 72)

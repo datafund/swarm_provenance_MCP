@@ -11,23 +11,32 @@ create stamps or upload data through the default ``SWARM_GATEWAY_URL``.
 * Tests marked ``performance`` assert on wall-clock time, which depends on
   machine load. They are skipped unless ``--run-performance`` is given.
 * Any HTTP request to the production gateway host fails the test that made
-  it, even if the test swallows the exception. The only way past this guard
-  is to name the production gateway explicitly in ``SWARM_TEST_GATEWAY_URL``.
+  it, even if the test swallows the exception.
+* The run fails closed: if ``SWARM_TEST_GATEWAY_URL`` names the production
+  gateway, pytest stops with a usage error unless
+  ``SWARM_TEST_ALLOW_PRODUCTION=1`` is also set. Only both together let
+  requests reach production. ``tests/gateway_guard.py`` decides which URLs
+  count as production.
 """
 
 import os
-from urllib.parse import urlsplit
 
 import pytest
 import requests.adapters
 
-PRODUCTION_GATEWAY_HOSTS = frozenset({"provenance-gateway.datafund.io"})
+from tests.gateway_guard import is_production_gateway, production_refusal
+
 LOCAL_TEST_GATEWAY_URL = "http://127.0.0.1:9"
 
 TEST_GATEWAY_URL = os.environ.get("SWARM_TEST_GATEWAY_URL") or LOCAL_TEST_GATEWAY_URL
+# Set when SWARM_TEST_GATEWAY_URL names production without the opt-in.
+# pytest_configure turns it into a usage error before any test runs.
+_PRODUCTION_REFUSAL = production_refusal("SWARM_TEST_GATEWAY_URL", TEST_GATEWAY_URL)
+if _PRODUCTION_REFUSAL:
+    TEST_GATEWAY_URL = LOCAL_TEST_GATEWAY_URL
 os.environ["SWARM_GATEWAY_URL"] = TEST_GATEWAY_URL
 
-_ALLOWED_HOSTS = {urlsplit(TEST_GATEWAY_URL).hostname}
+PRODUCTION_REQUESTS_ALLOWED = is_production_gateway(TEST_GATEWAY_URL)
 
 
 class ProductionGatewayBlocked(RuntimeError):
@@ -39,8 +48,7 @@ _original_send = requests.adapters.HTTPAdapter.send
 
 
 def _guarded_send(self, request, *args, **kwargs):
-    host = urlsplit(request.url).hostname
-    if host in PRODUCTION_GATEWAY_HOSTS and host not in _ALLOWED_HOSTS:
+    if is_production_gateway(request.url) and not PRODUCTION_REQUESTS_ALLOWED:
         _blocked_requests.append(f"{request.method} {request.url}")
         raise ProductionGatewayBlocked(
             f"test tried to reach the production gateway: {request.method} "
@@ -66,6 +74,11 @@ def pytest_addoption(parser):
         default=False,
         help="run tests marked 'performance' (wall-clock timing checks)",
     )
+
+
+def pytest_configure(config):
+    if _PRODUCTION_REFUSAL:
+        raise pytest.UsageError(_PRODUCTION_REFUSAL)
 
 
 _OPT_IN_MARKERS = {

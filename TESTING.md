@@ -98,6 +98,12 @@ closed local port if that is unset, before the package is imported. A shell
 `performance` are skipped unless `--run-performance` is passed. Any request to
 the production gateway host fails the test that sent it.
 
+The run fails closed. If `SWARM_TEST_GATEWAY_URL` names the production
+gateway, pytest stops with a usage error before any test runs. To run against
+production on purpose, also set `SWARM_TEST_ALLOW_PRODUCTION=1`. Each such run
+can buy real stamps. Test modules have no `__main__` blocks that buy stamps:
+run them through pytest.
+
 To check that a fresh install starts, lists its tools and serves the
 `provenance://skills` guide:
 

@@ -1,12 +1,13 @@
 """Integration tests for the MCP server with real gateway integration."""
 
-import os
 import pytest
 import requests
+from swarm_provenance_mcp.config import settings
 from swarm_provenance_mcp.gateway_client import SwarmGatewayClient
 
-# Gateway configuration
-GATEWAY_URL = os.getenv("SWARM_GATEWAY_URL", "http://127.0.0.1:8000")
+# The gateway the test run is set to: tests/conftest.py sets it from
+# SWARM_TEST_GATEWAY_URL, or to a closed local port.
+GATEWAY_URL = settings.swarm_gateway_url
 GATEWAY_HEALTH_URL = f"{GATEWAY_URL}/"
 
 
@@ -155,21 +156,3 @@ def test_gateway_client_invalid_stamp_operations(gateway_client):
             502,
         ], f"Unexpected status code: {e.response.status_code}"
 
-
-if __name__ == "__main__":
-    # Run a quick test to see if gateway is accessible
-    if is_gateway_running():
-        print(f"✅ Gateway is running at {GATEWAY_URL}")
-
-        # Test basic stamp purchase
-        client = SwarmGatewayClient(GATEWAY_URL)
-        try:
-            result = client.purchase_stamp(duration_hours=25, size="small", label="quick-test")
-            print(f"✅ Stamp purchase successful: {result['batchID'][:12]}...")
-        except Exception as e:
-            print(f"❌ Stamp purchase failed: {e}")
-        finally:
-            client.close()
-    else:
-        print(f"❌ Gateway is not accessible at {GATEWAY_URL}")
-        print("Please start the swarm_connect gateway before running these tests.")

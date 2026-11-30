@@ -1,0 +1,309 @@
+"""No test path, script or test-run setting reaches the production gateway by
+default (#280).
+
+None of these tests sends a request to a real gateway. The subprocess tests
+point HTTP_PROXY and HTTPS_PROXY at a closed local port, so a request that slips
+through fails on this machine.
+"""
+
+import ast
+import importlib.util
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+PRODUCTION_HOST = "provenance-gateway.datafund.io"
+PRODUCTION_URL = f"https://{PRODUCTION_HOST}"
+USER_TESTS_SCRIPT = REPO_ROOT / "user-tests" / "test_full_provenance_workflow.py"
+CLOSED_PORT = "http://127.0.0.1:9"
+
+
+def _offline_env(**overrides):
+    """Environment for a subprocess that must not reach any real host."""
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("SWARM_", "CHAIN_", "PROVENANCE_"))
+    }
+    env.update(
+        HTTP_PROXY=CLOSED_PORT,
+        HTTPS_PROXY=CLOSED_PORT,
+        http_proxy=CLOSED_PORT,
+        https_proxy=CLOSED_PORT,
+        NO_PROXY="",
+        no_proxy="",
+    )
+    env.update(overrides)
+    return env
+
+
+# --- The test fixtures and scripts in the repository -------------------------
+
+
+def _python_files():
+    files = sorted((REPO_ROOT / "tests").glob("*.py"))
+    files += sorted((REPO_ROOT / "user-tests").glob("*.py"))
+    files += sorted((REPO_ROOT / "scripts").glob("*.py"))
+    files.append(REPO_ROOT / "run_regression_tests.py")
+    return files
+
+
+def _is_main_guard(node):
+    test = node.test if isinstance(node, ast.If) else None
+    return (
+        isinstance(test, ast.Compare)
+        and isinstance(test.left, ast.Name)
+        and test.left.id == "__name__"
+        and any(
+            isinstance(c, ast.Constant) and c.value == "__main__"
+            for c in test.comparators
+        )
+    )
+
+
+def _call_name(call):
+    func = call.func
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    if isinstance(func, ast.Name):
+        return func.id
+    return ""
+
+
+def _names_production(node):
+    return isinstance(node, ast.Constant) and (
+        isinstance(node.value, str) and PRODUCTION_HOST in node.value.lower()
+    )
+
+
+@pytest.mark.parametrize(
+    "path", _python_files(), ids=lambda p: str(p.relative_to(REPO_ROOT))
+)
+def test_no_main_block_buys_a_stamp(path):
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    for block in (n for n in ast.walk(tree) if _is_main_guard(n)):
+        for node in ast.walk(block):
+            if isinstance(node, ast.Call):
+                assert _call_name(node) != "purchase_stamp", (
+                    f"{path.name}:{node.lineno} buys a stamp when run as a script"
+                )
+
+
+# Calls whose arguments pick a gateway, or a fallback value for one.
+_GATEWAY_CHOOSERS = {"get", "getenv", "SwarmGatewayClient", "StampWorkflowTester"}
+
+
+@pytest.mark.parametrize(
+    "path", _python_files(), ids=lambda p: str(p.relative_to(REPO_ROOT))
+)
+def test_no_production_gateway_fallback(path):
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and _call_name(node) in _GATEWAY_CHOOSERS:
+            values = list(node.args) + [k.value for k in node.keywords]
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            values = node.args.defaults + [
+                d for d in node.args.kw_defaults if d is not None
+            ]
+        else:
+            continue
+        for value in values:
+            assert not _names_production(value), (
+                f"{path.name}:{value.lineno} falls back to the production gateway"
+            )
+
+
+def test_end_to_end_fixture_uses_the_test_gateway(monkeypatch):
+    """With SWARM_GATEWAY_URL unset, the fixture still uses the URL the test
+    run forced into the settings, not a production fallback."""
+    from swarm_provenance_mcp.config import settings
+    from tests import test_end_to_end_workflow as e2e
+
+    monkeypatch.delenv("SWARM_GATEWAY_URL", raising=False)
+    gen = e2e.workflow_tester.__wrapped__()
+    tester = next(gen)
+    try:
+        assert PRODUCTION_HOST not in tester.gateway_url
+        assert tester.gateway_url == settings.swarm_gateway_url
+    finally:
+        gen.close()
+
+
+def test_integration_module_uses_the_test_gateway():
+    from swarm_provenance_mcp.config import settings
+    from tests import test_integration
+
+    assert test_integration.GATEWAY_URL == settings.swarm_gateway_url
+    assert PRODUCTION_HOST not in test_integration.GATEWAY_URL
+
+
+# --- Which URLs count as production ------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        PRODUCTION_URL,
+        PRODUCTION_URL + "/",
+        "https://PROVENANCE-GATEWAY.DATAFUND.IO",
+        "https://provenance-gateway.datafund.io.",
+        "https://provenance-gateway.datafund.io.:443/api",
+        "http://user:pw@provenance-gateway.datafund.io",
+        "  https://provenance-gateway.datafund.io  ",
+    ],
+)
+def test_production_spellings_are_recognised(url):
+    from tests.gateway_guard import is_production_gateway
+
+    assert is_production_gateway(url)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        CLOSED_PORT,
+        "http://localhost:8000",
+        "https://gw.example",
+        "https://provenance-gateway.datafund.io.example",
+        "provenance-gateway.datafund.io",
+        "",
+        "http://[::1",
+    ],
+)
+def test_other_urls_are_not_production(url):
+    from tests.gateway_guard import is_production_gateway
+
+    assert not is_production_gateway(url)
+
+
+@pytest.mark.parametrize(
+    "value, allowed", [("1", True), (" 1 ", True), ("", False), ("0", False),
+                       ("true", False), (None, False)]
+)
+def test_production_opt_in_needs_exactly_1(value, allowed):
+    from tests.gateway_guard import ALLOW_PRODUCTION_ENV, production_allowed
+
+    environ = {} if value is None else {ALLOW_PRODUCTION_ENV: value}
+    assert production_allowed(environ) is allowed
+
+
+def test_refusal_names_the_opt_in_but_not_the_url():
+    from tests.gateway_guard import ALLOW_PRODUCTION_ENV, production_refusal
+
+    url = "https://user:secret@provenance-gateway.datafund.io"
+    message = production_refusal("SWARM_TEST_GATEWAY_URL", url, {})
+    assert ALLOW_PRODUCTION_ENV in message
+    assert "secret" not in message
+    assert production_refusal("X", url, {ALLOW_PRODUCTION_ENV: "1"}) is None
+    assert production_refusal("X", CLOSED_PORT, {}) is None
+
+
+# --- The test run fails closed -----------------------------------------------
+
+
+def _collect(env):
+    return subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "--collect-only",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "tests/test_config_loading.py",
+        ],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+
+def test_test_run_refuses_production_without_opt_in():
+    proc = _collect(_offline_env(SWARM_TEST_GATEWAY_URL=PRODUCTION_URL))
+    output = proc.stdout + proc.stderr
+    assert proc.returncode == pytest.ExitCode.USAGE_ERROR, output
+    assert "SWARM_TEST_ALLOW_PRODUCTION=1" in output
+
+
+def test_test_run_accepts_production_with_opt_in():
+    proc = _collect(
+        _offline_env(
+            SWARM_TEST_GATEWAY_URL=PRODUCTION_URL, SWARM_TEST_ALLOW_PRODUCTION="1"
+        )
+    )
+    assert proc.returncode == pytest.ExitCode.OK, proc.stdout + proc.stderr
+
+
+def test_production_stays_blocked_in_a_normal_run(blocked_production_requests):
+    """Requests to production are allowed only when SWARM_TEST_GATEWAY_URL
+    names it and the opt-in is set."""
+    import requests
+
+    from tests import conftest
+    from tests.gateway_guard import is_production_gateway
+
+    if is_production_gateway(conftest.TEST_GATEWAY_URL):
+        pytest.skip("this run targets the production gateway on purpose")
+    assert not conftest.PRODUCTION_REQUESTS_ALLOWED
+    with pytest.raises(RuntimeError, match="production gateway"):
+        requests.get(f"{PRODUCTION_URL}./", timeout=1)
+    assert blocked_production_requests == [f"GET {PRODUCTION_URL}./"]
+    blocked_production_requests.clear()
+
+
+# --- The live UX audit in user-tests/ ----------------------------------------
+
+
+def _load_user_tests_module():
+    spec = importlib.util.spec_from_file_location(
+        "user_tests_full_workflow_280", USER_TESTS_SCRIPT
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize(
+    "url, explicit, environ, refused",
+    [
+        (PRODUCTION_URL, False, {}, True),
+        (CLOSED_PORT, False, {}, True),
+        (PRODUCTION_URL, True, {}, True),
+        (PRODUCTION_URL, True, {"SWARM_TEST_ALLOW_PRODUCTION": "1"}, False),
+        ("http://localhost:8000", True, {}, False),
+    ],
+)
+def test_user_tests_gateway_choice(url, explicit, environ, refused):
+    module = _load_user_tests_module()
+    message = module.gateway_choice_refusal(url, explicit, environ)
+    assert (message is not None) is refused
+    if refused:
+        assert "SWARM_GATEWAY_URL" in message
+
+
+@pytest.mark.parametrize("gateway", [None, PRODUCTION_URL])
+def test_user_tests_script_refuses_before_any_request(tmp_path, gateway):
+    # Never start the script unless it has the check, so this test cannot run
+    # the live audit.
+    assert hasattr(_load_user_tests_module(), "gateway_choice_refusal")
+    overrides = {"HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path)}
+    if gateway:
+        overrides["SWARM_GATEWAY_URL"] = gateway
+    proc = subprocess.run(
+        [sys.executable, str(USER_TESTS_SCRIPT)],
+        cwd=REPO_ROOT,
+        env=_offline_env(**overrides),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode != 0
+    assert "SWARM_GATEWAY_URL" in proc.stderr
+    assert "Health Check" not in proc.stdout

@@ -20,12 +20,12 @@ Install the development dependencies, then run these before you propose a change
 
 ```bash
 pip install -e .[dev]
-pytest
+pytest -m "not integration and not docker"
 black --check swarm_provenance_mcp/
 ruff check swarm_provenance_mcp/
 ```
 
-`pytest` runs the unit suite. It never calls the production gateway: `tests/conftest.py` points the run at a closed local port and skips the `integration` and `performance` tests unless you pass `--run-integration` or `--run-performance`. Do not run `user-tests/`; it buys real stamps.
+That `pytest` command runs the unit suite. It never calls the production gateway: `tests/conftest.py` points the run at a closed local port and skips the `integration` and `performance` tests unless you pass `--run-integration` or `--run-performance`. Do not run `user-tests/`; it buys real stamps. When Docker is available, also run the Docker tests: `pytest tests/test_docker.py -v -m docker`.
 
 If you change a tool, a prompt or agent-facing text, update `swarm_provenance_mcp/SKILLS.md`, `MCP_usage_ecosystem.md` and the skill in the same change. `tests/test_agent_docs_235.py` checks that the documents name every tool and prompt.
 

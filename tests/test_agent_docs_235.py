@@ -105,6 +105,15 @@ def test_one_maturity_label(doc):
     _assert_pre_release(doc.read_text(encoding="utf-8"))
 
 
+def test_readme_banner_uses_the_same_maturity_label():
+    # The banner is the first block quote; the pyproject classifier keeps
+    # its fixed "Alpha" vocabulary.
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    banner = readme.split("\n\n")[2]
+    assert banner.startswith("> ")
+    _assert_pre_release(banner)
+
+
 def test_mcp_instructions_use_the_same_maturity_label():
     # Agents receive MCP_INSTRUCTIONS in the initialize handshake.
     _assert_pre_release(srv.MCP_INSTRUCTIONS)

@@ -101,12 +101,13 @@ Register data on Swarm with an immutable on-chain ownership record.
 ```
 1. health_check              → verify gateway + chain connectivity
 2. chain_balance              → confirm wallet has ETH for gas
-3. purchase_stamp             → get a stamp for Swarm storage (check propagationStatus in response)
+3. list_stamps                → use a stamp with Status "Usable" if there is one
+4. purchase_stamp             → get a stamp for Swarm storage (check propagationStatus in response)
                                 (only if list_stamps has no usable stamp; get the user's approval first)
-4. check_stamp_health         → poll until can_upload: true (uses propagationStatus + estimatedReadyAt)
-5. upload_data                → store data, receive reference hash
-6. anchor_hash(swarm_hash)    → register hash on-chain (quote flow)
-7. verify_hash(swarm_hash)    → confirm registration succeeded
+5. check_stamp_health         → poll until can_upload: true (uses propagationStatus + estimatedReadyAt)
+6. upload_data                → store data, receive reference hash
+7. anchor_hash(swarm_hash)    → register hash on-chain (quote flow)
+8. verify_hash(swarm_hash)    → confirm registration succeeded
 ```
 
 ### B: Record a Transformation
@@ -161,14 +162,15 @@ The two values are different hashes. `swarm_hash` is the content hash you anchor
 ```
 1. health_check              → verify gateway + chain connectivity
 2. chain_balance              → confirm wallet has ETH for gas
-3. purchase_stamp             → get a stamp for Swarm storage
+3. list_stamps                → use a stamp with Status "Usable" if there is one
+4. purchase_stamp             → get a stamp for Swarm storage
                                 (only if list_stamps has no usable stamp; get the user's approval first)
-4. check_stamp_health         → poll until can_upload: true
-5. upload_data                → store data, receive Swarm reference hash
-6. anchor_hash(               → register the content hash on-chain with the
+5. check_stamp_health         → poll until can_upload: true
+6. upload_data                → store data, receive Swarm reference hash
+7. anchor_hash(               → register the content hash on-chain with the
      swarm_hash=<sha256>,       Swarm reference linked
      storage_ref=<swarm_ref>)   (quote flow)
-7. lookup_by_storage_ref      → verify reverse lookup works
+8. lookup_by_storage_ref      → verify reverse lookup works
 ```
 
 ### F: Link Storage Reference After Transformation

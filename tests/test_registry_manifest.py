@@ -84,3 +84,66 @@ async def test_manifest_parameters_match_the_input_schemas(monkeypatch):
             assert match, f"{where}: {text!r}"
             assert match.group(1) == properties[name]["type"], where
             assert (match.group(2) == "required") == (name in required), where
+
+
+SERVER_YAML_PATH = MANIFEST_PATH.parent / "server.yaml"
+
+
+def _server_yaml_env():
+    """The env entries of server.yaml: {name: [lines of the entry]}.
+
+    The file is read line by line: an entry is a two-space indented
+    "NAME:" line under "env:", followed by its four-space indented fields.
+    """
+    entries = {}
+    current = None
+    in_env = False
+    for line in SERVER_YAML_PATH.read_text(encoding="utf-8").splitlines():
+        if not line.startswith(" "):
+            in_env = line.strip() == "env:"
+            current = None
+            continue
+        if not in_env:
+            continue
+        match = re.match(r"^  ([A-Z0-9_]+):\s*$", line)
+        if match:
+            current = match.group(1)
+            entries[current] = []
+        elif current and line.startswith("    "):
+            entries[current].append(line.strip())
+    return entries
+
+
+def _chain_env_names():
+    """The environment variable of each setting the chain features read."""
+    names = set()
+    for field_name, field in type(settings).model_fields.items():
+        chain = field_name.startswith("chain_")
+        if not (chain or field_name == "provenance_wallet_key"):
+            continue
+        alias = field.validation_alias
+        choices = getattr(alias, "choices", None)
+        names.add(choices[0] if choices else field_name.upper())
+    return names
+
+
+def test_server_yaml_declares_the_chain_settings():
+    env = _server_yaml_env()
+    names = _chain_env_names()
+
+    assert "CHAIN_ENABLED" in names and "PROVENANCE_WALLET_KEY" in names
+    missing = sorted(names - set(env))
+    assert not missing, f"read by the server, not in server.yaml: {missing}"
+
+
+def test_server_yaml_marks_the_wallet_key_secret_with_no_value():
+    env = _server_yaml_env()
+
+    assert "secret: true" in env["PROVENANCE_WALLET_KEY"]
+    assert not [f for f in env["PROVENANCE_WALLET_KEY"] if f.startswith("default:")]
+    secret = {name for name, fields in env.items() if "secret: true" in fields}
+    assert secret == {"PROVENANCE_WALLET_KEY"}
+
+
+def test_server_yaml_chain_features_are_off_by_default():
+    assert 'default: "false"' in _server_yaml_env()["CHAIN_ENABLED"]

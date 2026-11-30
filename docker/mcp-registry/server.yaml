@@ -31,3 +31,45 @@ env:
     description: "Gateway payment tier (free = rate-limited free tier, 3 write req/min)"
     default: "free"
     required: false
+  CHAIN_ENABLED:
+    description: "Enable the 10 on-chain provenance tools (anchor_hash, verify_hash and others)"
+    default: "false"
+    required: false
+  CHAIN_NAME:
+    description: "Blockchain network: base-sepolia (testnet), base (mainnet) or localhost"
+    default: "base-sepolia"
+    required: false
+  PROVENANCE_WALLET_KEY:
+    description: "Private key that signs chain transactions (hex, with or without 0x). Needed by the chain write tools and chain_balance; the read-only chain tools work without it"
+    required: false
+    secret: true
+  CHAIN_RPC_URL:
+    description: "Custom RPC endpoint (uses the chain preset if not set)"
+    required: false
+  CHAIN_RPC_URLS:
+    description: "Comma-separated fallback RPC endpoints, tried in order after CHAIN_RPC_URL"
+    required: false
+  CHAIN_CONTRACT:
+    description: "Custom DataProvenance contract address (uses the chain preset if not set). CHAIN_CONTRACT_ADDRESS is accepted too"
+    required: false
+  CHAIN_EXPLORER_URL:
+    description: "Custom block explorer URL (uses the chain preset if not set)"
+    required: false
+  CHAIN_GAS_LIMIT:
+    description: "Gas limit for chain transactions (skips estimation if set)"
+    required: false
+  CHAIN_MAX_FEE_GWEI:
+    description: "Fee cap per gas in gwei; a write above it is refused (default: 0.5 on mainnet, 10 on testnets)"
+    required: false
+  CHAIN_SESSION_BUDGET_ETH:
+    description: "Worst-case ETH the server may spend on gas per session (default: 0.002 on mainnet, 0.05 on testnets)"
+    required: false
+  CHAIN_L1_FEE_ALLOWANCE_ETH:
+    description: "L1 data fee reserved per transaction on top of L2 gas (default: 0.000001)"
+    required: false
+  CHAIN_MAX_TX_PER_SESSION:
+    description: "Chain transactions allowed per session (default: 20 on mainnet, 500 on testnets)"
+    required: false
+  CHAIN_REQUIRE_CONFIRM:
+    description: "Require a confirmed quote on gas-spending tools (default: on for mainnet only)"
+    required: false

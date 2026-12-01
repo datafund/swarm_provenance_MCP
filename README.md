@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 > ⚠️ **ALPHA SOFTWARE - PROOF OF CONCEPT**
-> This software is in **Alpha stage** and should be considered a **Proof of Concept**. Use for testing and experimentation only. Not recommended for production use.
+> This software is **alpha** and should be considered a **Proof of Concept**. Use for testing and experimentation only. Not recommended for production use.
 
 > ⚠️ **DATA PERSISTENCE WARNING**
 > Storage on Swarm is **rented storage** with limited time periods. The default configuration uses very short rental periods (approximately **1 day**). **Do not expect uploaded data to persist longer than the rental period.** Data will become unavailable when the postage stamp expires.
@@ -20,6 +20,8 @@
 > The default gateway of the CLI and SDK charges real USDC on Base mainnet.
 
 A Model Context Protocol (MCP) server for managing Swarm postage stamps and provenance data storage through a centralized FastAPI gateway. Enables AI agents to upload provenance data to the decentralized Swarm network for immutable storage and retrieve it by reference.
+
+**For AI agents:** follow the skill in [`skills/swarm-provenance-mcp/SKILL.md`](skills/swarm-provenance-mcp/SKILL.md) and the safe defaults in [`AGENTS.md`](AGENTS.md).
 
 ## Overview
 
@@ -510,7 +512,7 @@ Record a data transformation on-chain, linking the original data to its transfor
 ```
 
 #### `record_merge_transform` *(optional — requires `CHAIN_ENABLED=true` and `PROVENANCE_WALLET_KEY`)*
-Record an N-to-1 merge transformation on-chain, combining multiple source hashes into a single new hash. All source hashes must be already anchored. Costs gas. Requires a v2 contract (`localhost` or upgraded deployments).
+Record an N-to-1 merge transformation on-chain, combining multiple source hashes into a single new hash. All source hashes must be already anchored. Costs gas. Requires a v2 or later contract; the default Base Sepolia contract supports merges.
 
 **Parameters:**
 - `source_hashes` (array of strings, required): 2–50 source Swarm reference hashes to merge (each 64-character hex)

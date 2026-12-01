@@ -512,7 +512,7 @@ Record a data transformation on-chain, linking the original data to its transfor
 ```
 
 #### `record_merge_transform` *(optional — requires `CHAIN_ENABLED=true` and `PROVENANCE_WALLET_KEY`)*
-Record an N-to-1 merge transformation on-chain, combining multiple source hashes into a single new hash. All source hashes must be already anchored. Costs gas. Requires a v2 contract (`localhost` or upgraded deployments).
+Record an N-to-1 merge transformation on-chain, combining multiple source hashes into a single new hash. All source hashes must be already anchored. Costs gas. Requires a v2 or later contract; the default Base Sepolia contract supports merges.
 
 **Parameters:**
 - `source_hashes` (array of strings, required): 2–50 source Swarm reference hashes to merge (each 64-character hex)

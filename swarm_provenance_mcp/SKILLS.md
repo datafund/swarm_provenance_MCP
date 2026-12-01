@@ -66,7 +66,7 @@ One original hash can have **multiple transformations** (branching). Each transf
 
 ### 6. Restricting the original is permanent for this server
 
-When `restrict_original=true` is passed to `record_transform`, the original data status changes to RESTRICTED. This server has no tool to undo it; only the owner wallet can change the status back, with a direct contract call (`setDataStatus`). Treat it as permanent unless the user plans that call. Only restrict when you are certain the original should no longer be directly accessed.
+When `restrict_original=true` is passed to `record_transform`, the original data status changes to RESTRICTED. This server has no tool to undo it; the owner wallet (or a contract operator) can change the status back with a direct contract call (`setDataStatus`, or `operatorSetDataStatus` for an operator). Treat it as permanent unless the user plans that call. Only restrict when you are certain the original should no longer be directly accessed.
 
 ### 7. Storage references are set-once
 
@@ -330,7 +330,7 @@ If the output starts with `INCOMPLETE`, the lineage is partial. Do not treat it 
 | **localhost** | Local hardhat node (chain 31337) — for development/testing with v2 contract |
 | **DataProvenance contract** | Smart contract that stores provenance records and emits `DataTransformed` events |
 | **Owner** | The wallet address that anchored a hash — has exclusive rights to record transformations |
-| **RESTRICTED status** | Status set via `restrict_original=true`; signals data should not be accessed directly. This server cannot undo it; only the owner wallet can change it back with a direct `setDataStatus` call |
+| **RESTRICTED status** | Status set via `restrict_original=true`; signals data should not be accessed directly. This server cannot undo it; the owner wallet (or a contract operator) can change it back with a direct contract call (`setDataStatus`, or `operatorSetDataStatus` for an operator) |
 | **Owned stamp** | A stamp registered to the x402 wallet that paid for it (accessMode: "owned" in API). This server sends no wallet, so the gateway refuses its uploads to owned stamps |
 | **Pool stamp** | Gateway inventory (accessMode: "pool" in API). The gateway refuses uploads to it until someone acquires it, so this server cannot use it |
 | **Public stamp** | A stamp available to all gateway users (accessMode: "shared" in API), and the kind this server buys and uploads to. Other users can fill it, so utilization is unpredictable. For predictable capacity, run your own Bee node or gateway |

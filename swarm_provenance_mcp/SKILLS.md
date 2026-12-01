@@ -13,7 +13,7 @@ Data provenance tracks the **origin, ownership, and transformation history** of 
 | Layer | What it does | Where |
 |-------|-------------|-------|
 | **Swarm Storage** | Content-addressed decentralized storage | Swarm network |
-| **On-Chain Anchoring** | Immutable ownership + timestamp record | Base Sepolia (DataProvenance contract) |
+| **On-Chain Anchoring** | Ownership + timestamp record that these tools cannot edit (the default chain is a testnet; see the Status section of the agent skill) | Base Sepolia (DataProvenance contract) |
 | **Transformation Lineage** | Links between original and derived data | On-chain state (v2) or event logs (v1) |
 | **Storage References** | Bidirectional hash ↔ storage location linking | On-chain state (v3+) |
 
@@ -39,7 +39,7 @@ Check your mode: run `health_check` — it reports both gateway and chain status
 
 ## Critical Rules
 
-These rules prevent broken on-chain records. Violating them creates data that cannot be corrected (blockchain is immutable).
+These rules prevent broken on-chain records. Violating them creates on-chain records that these tools cannot edit or correct. The default chain, Base Sepolia, is a testnet with no guarantee that it or its records will last; see the Status section of the agent skill (`skills/swarm-provenance-mcp/SKILL.md` in the repository).
 
 ### 1. `record_transform` auto-registers the new hash
 
@@ -66,7 +66,7 @@ One original hash can have **multiple transformations** (branching). Each transf
 
 ### 6. Restricting the original is permanent for this server
 
-When `restrict_original=true` is passed to `record_transform`, the original data status changes to RESTRICTED. This server has no tool to undo it; the owner wallet (or a contract operator) can change the status back with a direct contract call (`setDataStatus`, or `operatorSetDataStatus` for an operator). Treat it as permanent unless the user plans that call. Only restrict when you are certain the original should no longer be directly accessed.
+When `restrict_original=true` is passed to `record_transform`, the original data status changes to RESTRICTED. This server has no tool to undo it; the owner wallet (or a contract operator) can change the status back with a direct contract call (`setDataStatus`, or `operatorSetDataStatus` for an operator). Treat it as permanent unless the user plans that call. While the original is RESTRICTED, a further `record_transform` or `record_merge_transform` that uses it reverts ("Data is not active" or "Source data is not active") until the owner sets it back to ACTIVE. Only restrict when you are certain the original should no longer be directly accessed.
 
 ### 7. Storage references are set-once
 
@@ -96,7 +96,7 @@ A `quote_id` works once, for 10 minutes, only for the same tool and arguments, a
 
 ### A: Store and Anchor (Basic Provenance)
 
-Register data on Swarm with an immutable on-chain ownership record.
+Register data on Swarm with an on-chain ownership record that these tools cannot edit.
 
 ```
 1. health_check              → verify gateway + chain connectivity

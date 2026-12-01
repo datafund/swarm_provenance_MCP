@@ -46,8 +46,8 @@ This MCP server is specifically designed for provenance data use cases, leveragi
 - **Health Monitoring**: Check gateway and Swarm network connectivity
 - **Chain Diagnostics** (optional): Check on-chain wallet balance and RPC connectivity for provenance anchoring
 - **On-Chain Anchoring** (optional): Register Swarm hashes on-chain for immutable provenance records
-- **Transformation Lineage** (optional): Record and trace data transformations through on-chain state reads (v2) or event logs (v1)
-- **Merge Transformations** (optional): Record N-to-1 merge transformations combining multiple source hashes into one
+- **Transformation Lineage** (optional): Record data transformations with [`record_transform`](#record_transform-optional--requires-chain_enabledtrue-and-provenance_wallet_key) and follow the lineage of a hash with [`get_provenance_chain`](#get_provenance_chain-optional--requires-chain_enabledtrue). For step-by-step workflows, see [Record a Transformation](swarm_provenance_mcp/SKILLS.md#b-record-a-transformation), [Multi-Step Pipeline](swarm_provenance_mcp/SKILLS.md#c-multi-step-pipeline) and [Transformation Chain](swarm_provenance_mcp/SKILLS.md#transformation-chain) in SKILLS.md
+- **Merge Transformations** (optional): Record N-to-1 merge transformations combining multiple source hashes into one with [`record_merge_transform`](#record_merge_transform-optional--requires-chain_enabledtrue-and-provenance_wallet_key). For the workflow, see [Merge Multiple Sources](swarm_provenance_mcp/SKILLS.md#d-merge-multiple-sources) in SKILLS.md
 
 ## Installation
 
@@ -167,6 +167,21 @@ ignored, the server logs a warning at start-up.
 - `MAX_STAMP_DURATION_HOURS`: Maximum `duration_hours` for `purchase_stamp` / `extend_stamp` (default: `8760`)
 
 When chain is enabled, additional tools become available: `chain_balance`, `chain_health`, `anchor_hash`, `verify_hash`, `get_provenance`, `record_transform`, `record_merge_transform`, `get_provenance_chain`, `set_storage_ref`, `lookup_by_storage_ref`. Blockchain dependencies (web3, eth-account) are included in the default install. Read-only tools (`verify_hash`, `get_provenance`, `get_provenance_chain`, `lookup_by_storage_ref`, `chain_health`) work without a wallet key; write tools (`anchor_hash`, `record_transform`, `record_merge_transform`, `set_storage_ref`) and `chain_balance` require `PROVENANCE_WALLET_KEY` with a funded wallet.
+
+#### Contract versions
+
+The DataProvenance contract has four deployments on Base Sepolia. They are named v1 to v4, in deployment order, as in the [contract repository](https://github.com/datafund/ConsentsBasedDataProvenance). The `base-sepolia` preset uses v4.
+
+| Version | Address | Lineage support |
+|---------|---------|-----------------|
+| v1 | `0x9a3c6F47B69211F05891CCb7aD33596290b9fE64` | `recordTransformation` only. It stores the description and links no records in contract state. The link is only in the `DataTransformed(originalDataHash, newDataHash, transformation)` event |
+| v2 | `0xD4a724CD7f5C4458cD2d884C2af6f011aC3Af80a` | All five lineage functions |
+| v3 | `0xb309dDe00819668ac74075813108659d4332D2cC` | All five lineage functions |
+| v4 (current) | `0x3945aDfd5Df9ab2F5cB4Ca0eb3D4384CC3650322` | All five lineage functions |
+
+The five lineage functions are `recordTransformation`, `recordMergeTransformation`, `getTransformationParents`, `getChildHashes` and `getTransformationLinks`.
+
+Use contract v3 or v4 with this server. On contract v1 and v2, the tools that read a record do not work: `anchor_hash`, `verify_hash`, `get_provenance`, `get_provenance_chain`, `set_storage_ref` and `lookup_by_storage_ref` ([#296](https://github.com/datafund/swarm_provenance_MCP/issues/296)).
 
 ### Upgrading from a `.env` in the repository
 
@@ -510,7 +525,7 @@ Record a data transformation on-chain, linking the original data to its transfor
 ```
 
 #### `record_merge_transform` *(optional — requires `CHAIN_ENABLED=true` and `PROVENANCE_WALLET_KEY`)*
-Record an N-to-1 merge transformation on-chain, combining multiple source hashes into a single new hash. All source hashes must be already anchored. Costs gas. Requires a v2 contract (`localhost` or upgraded deployments).
+Record an N-to-1 merge transformation on-chain, combining multiple source hashes into a single new hash. All source hashes must be already anchored. Costs gas. Needs contract v2 or later; see [Contract versions](#contract-versions).
 
 **Parameters:**
 - `source_hashes` (array of strings, required): 2–50 source Swarm reference hashes to merge (each 64-character hex)
@@ -537,14 +552,13 @@ Record an N-to-1 merge transformation on-chain, combining multiple source hashes
 ```
 
 #### `get_provenance_chain` *(optional — requires `CHAIN_ENABLED=true`)*
-Follow the transformation lineage for a Swarm hash. On v2 contracts, uses state reads for fast traversal; on v1 contracts, walks through event logs. Shows how data evolved — from original to each derived version. Read-only — no gas or wallet key required. If every configured RPC endpoint is unavailable or rate-limits the event-log queries that v1 traversal needs, the tool returns a retryable error instead of a partial lineage.
+Follow the transformation lineage for a Swarm hash. The tool reads the links from the contract state. Shows how data evolved — from original to each derived version. Read-only — no gas or wallet key required. For the contract versions it works on, see [Contract versions](#contract-versions).
 
 Each node in the output lists its parent hashes, and each transformation prints as an edge: `Edge: <parent_hash> -> <child_hash>: "<description>"`.
 
 The tool returns the nodes it could read. When the lineage is partial, the output starts with an `INCOMPLETE` banner and `_next` is `get_provenance_chain`. The banner lists:
 - each node whose record or links could not be read, with a fixed label and the exception class name;
-- each node that `max_depth` stopped at, marked "not expanded" (this is not an error);
-- a note when the v1 event index could not be built and links came from per-node event queries, which cover only the last 50,000 blocks and no merges.
+- each node that `max_depth` stopped at, marked "not expanded" (this is not an error).
 
 The banner ends with a `Retry:` line: call `get_provenance_chain` on the named hash, or with a larger `max_depth`. RPC transport errors are not reported this way: the server fails over to the next RPC endpoint, or returns a retryable error.
 

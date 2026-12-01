@@ -135,6 +135,8 @@ On-chain provenance module. Dependencies (web3, eth-account) included in default
 
 Blockchain dependencies (web3, eth-account) are included in the default install. Set `CHAIN_ENABLED=true` to activate chain tools. Read-only tools (`verify_hash`, `get_provenance`, `get_provenance_chain`, `lookup_by_storage_ref`, `chain_health`) work without `PROVENANCE_WALLET_KEY` by creating a temporary provider + contract for direct contract reads. Write tools (`anchor_hash`, `record_transform`, `record_merge_transform`, `set_storage_ref`) and `chain_balance` require a funded wallet. Default RPC is `https://sepolia.base.org` (public, no API key needed); override with `CHAIN_RPC_URL`. The contract supports v1 (event-log only), v2 (state-based traversal with `TransformationLink` struct), and v3+ (storageRef bidirectional linking) — versions are auto-detected via `supports_transformation_links()` and `supports_storage_ref()`.
 
+Contract version names: in code, "v2" (`_supports_v2`, `supports_transformation_links()`) means "has `getTransformationLinks`". The deployment names in user-facing docs are v1 to v4, as in the contract repository (README "Contract versions"; the `base-sepolia` preset is v4). Do not document record reads on contract v1 or v2 as working until #296 is fixed.
+
 ### Dependencies Architecture
 - **MCP Framework**: Uses `mcp>=1.26,<2` for protocol implementation (mcp 2.x breaks `@server.list_tools()`)
 - **HTTP Client**: Uses `requests>=2.31.0,<3` for gateway communication
@@ -257,6 +259,8 @@ Write all communication in the style of the [Microsoft Writing Style Guide](http
 - Spell out an abbreviation the first time you use it. Don't use slang or filler.
 - Use bulleted lists for parallel items, numbered lists for steps, and tables for comparisons.
 - Say whether each claim is verified, and how, or whether it is a hypothesis.
+
+When you add a user-facing feature, also update the docs hub README (datafund/provenance) and the dataprovenance.app docs page (`src/pages/docs.astro` in datafund/dataprovenance-app).
 
 ## PLUR Domain Scoping
 

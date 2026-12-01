@@ -2513,7 +2513,7 @@ def create_server() -> Server:
                     ),
                     Tool(
                         name="record_merge_transform",
-                        description="Record an N-to-1 merge transformation on-chain, linking multiple source hashes to a single merged result. All source hashes must be already anchored. The new_hash must NOT be previously anchored — record_merge_transform registers it automatically. Costs gas. Requires v2 contract.",
+                        description="Record an N-to-1 merge transformation on-chain, linking multiple source hashes to a single merged result. All source hashes must be already anchored. The new_hash must NOT be previously anchored — record_merge_transform registers it automatically. Costs gas. Requires contract v2 or later.",
                         inputSchema={
                             "type": "object",
                             "properties": {

@@ -14,6 +14,8 @@ import time
 
 import pytest
 
+from swarm_provenance_mcp import __version__
+
 pytestmark = pytest.mark.docker
 
 IMAGE_NAME = "swarm-provenance-mcp:test"
@@ -467,7 +469,8 @@ class TestMCPProtocol:
         result = init_response["result"]
         assert result["protocolVersion"] == "2024-11-05"
         assert result["serverInfo"]["name"] == "swarm-provenance-mcp"
-        assert result["serverInfo"]["version"] == "0.2.0"
+        # The image reports the package version; a release changes both together.
+        assert result["serverInfo"]["version"] == __version__
 
     def test_tools_list(self):
         """Server returns all 7 expected tools."""

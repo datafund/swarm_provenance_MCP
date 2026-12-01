@@ -13,7 +13,7 @@ Safe defaults:
 3. Never spend without the user's explicit approval of the amount: no stamp purchase or extension (`purchase_stamp`, `extend_stamp`), no on-chain transaction (`anchor_hash`, `record_transform`, `record_merge_transform`, `set_storage_ref`) and no x402 payment with the Swarm Provenance CLI or SDK.
 4. Always set the spending caps before you enable chain writes: `CHAIN_SESSION_BUDGET_ETH`, `CHAIN_MAX_TX_PER_SESSION` and `CHAIN_MAX_FEE_GWEI`.
 5. Never put a private key in a command line, in a file in a repository, or in the conversation. `PROVENANCE_WALLET_KEY` belongs in the server's env file, `~/.config/swarm-provenance-mcp/.env` (or the absolute path in `SWARM_PROVENANCE_ENV_FILE`).
-6. Alpha software; anchoring is on Base Sepolia (testnet); see the Status and Regulations sections of the skill, including the rule on personal data.
+6. See the Status and Regulations sections of the skill, including the rule on personal data.
 
 ## Working on this repository
 

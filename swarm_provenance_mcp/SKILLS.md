@@ -329,7 +329,7 @@ If the output starts with `INCOMPLETE`, the lineage is partial. Do not treat it 
 | **Base Sepolia** | Testnet for the Base L2 chain — where the DataProvenance contract is deployed |
 | **localhost** | Local hardhat node (chain 31337) — for development/testing with v2 contract |
 | **DataProvenance contract** | Smart contract that stores provenance records and emits `DataTransformed` events |
-| **Owner** | The wallet address that anchored a hash — has exclusive rights to record transformations |
+| **Owner** | The address that owns the record: the wallet that anchored it, or the address given in `owner`. Only the owner can record transformations. |
 | **RESTRICTED status** | Status set via `restrict_original=true`; signals data should not be accessed directly. This server cannot undo it; the owner wallet (or a contract operator) can change it back with a direct contract call (`setDataStatus`, or `operatorSetDataStatus` for an operator) |
 | **Owned stamp** | A stamp registered to the x402 wallet that paid for it (accessMode: "owned" in API). This server sends no wallet, so the gateway refuses its uploads to owned stamps |
 | **Pool stamp** | Gateway inventory (accessMode: "pool" in API). The gateway refuses uploads to it until someone acquires it, so this server cannot use it |

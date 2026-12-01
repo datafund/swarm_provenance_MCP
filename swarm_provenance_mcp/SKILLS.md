@@ -121,7 +121,7 @@ Each step's `new_hash` becomes the next step's `original_hash`. The auto-registr
 
 ### D: Merge Multiple Sources
 
-Combine multiple datasets into one with verifiable provenance linking all sources (needs contract v2 or later).
+Combine multiple datasets into one with verifiable provenance linking all sources. Use contract v3 or v4 for this workflow. `record_merge_transform` itself needs contract v2 or later, but steps 1 and 4 use `anchor_hash` and `get_provenance_chain`, which need v3 or v4.
 
 ```
 1. Anchor all source datasets    → Workflow A for each source hash

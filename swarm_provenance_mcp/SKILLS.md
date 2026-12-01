@@ -14,7 +14,7 @@ Data provenance tracks the **origin, ownership, and transformation history** of 
 |-------|-------------|-------|
 | **Swarm Storage** | Content-addressed decentralized storage | Swarm network |
 | **On-Chain Anchoring** | Immutable ownership + timestamp record | Base Sepolia (DataProvenance contract) |
-| **Transformation Lineage** | Links between original and derived data | On-chain state (contract v2 to v4) |
+| **Transformation Lineage** | Links between original and derived data | On-chain state (contract v2 to v4; reads work on v3 and v4, see the note below) |
 | **Storage References** | Bidirectional hash ↔ storage location linking | On-chain state: read on contract v3 and v4; `set_storage_ref` needs contract v4 |
 
 **Why it matters:** Anyone can verify who stored data, when, and how it was transformed — without trusting a central authority.

@@ -14,8 +14,8 @@ Data provenance tracks the **origin, ownership, and transformation history** of 
 |-------|-------------|-------|
 | **Swarm Storage** | Content-addressed decentralized storage | Swarm network |
 | **On-Chain Anchoring** | Ownership + timestamp record that these tools cannot edit (the default chain is a testnet; see the Status section of the agent skill) | Base Sepolia (DataProvenance contract) |
-| **Transformation Lineage** | Links between original and derived data | On-chain state (v2) or event logs (v1) |
-| **Storage References** | Bidirectional hash ↔ storage location linking | On-chain state (v3+) |
+| **Transformation Lineage** | Links between original and derived data | On-chain state (contract v2 to v4; reads work on v3 and v4, see the note below) |
+| **Storage References** | Bidirectional hash ↔ storage location linking | On-chain state: read on contract v3 and v4; `set_storage_ref` needs contract v4 |
 
 **Why it matters:** Anyone can verify who stored data, when, and how it was transformed — without trusting a central authority.
 
@@ -33,7 +33,7 @@ Not every setup has all features. What you can do depends on your configuration:
 
 Check your mode: run `health_check` — it reports both gateway and chain status.
 
-> **Note:** `record_merge_transform` and `get_provenance_chain` state-based traversal require a v2 contract. The default Base Sepolia deployment is v2. On v1 contracts, `get_provenance_chain` falls back to event log scanning automatically.
+> **Note:** The DataProvenance contract has four deployments on Base Sepolia, named v1 to v4 in deployment order: v1 `0x9a3c6F47B69211F05891CCb7aD33596290b9fE64`, v2 `0xD4a724CD7f5C4458cD2d884C2af6f011aC3Af80a`, v3 `0xb309dDe00819668ac74075813108659d4332D2cC` and v4 `0x3945aDfd5Df9ab2F5cB4Ca0eb3D4384CC3650322`. The `base-sepolia` default is v4. Use contract v3 or v4 with this server. `set_storage_ref` needs contract v4. On contract v1 and v2, the tools that read a record do not work: `anchor_hash`, `verify_hash`, `get_provenance`, `get_provenance_chain`, `set_storage_ref` and `lookup_by_storage_ref` ([#296](https://github.com/datafund/swarm_provenance_MCP/issues/296)).
 
 ---
 
@@ -141,7 +141,7 @@ Each `record_transform` is a separate chain write with its own quote flow. Each 
 
 ### D: Merge Multiple Sources
 
-Combine multiple datasets into one with verifiable provenance linking all sources (requires v2 contract).
+Combine multiple datasets into one with verifiable provenance linking all sources. Use contract v3 or v4 for this workflow. `record_merge_transform` itself needs contract v2 or later, but steps 1 and 4 use `anchor_hash` and `get_provenance_chain`, which need v3 or v4.
 
 ```
 1. Anchor all source datasets    → Workflow A for each source hash
@@ -327,7 +327,7 @@ If the output starts with `INCOMPLETE`, the lineage is partial. Do not treat it 
 | **Gas** | ETH spent to execute blockchain transactions (`anchor_hash`, `record_transform`, `record_merge_transform`, `set_storage_ref`) |
 | **Quote** | The answer of a chain write when confirmation is required: the action and its cost, with a single-use `quote_id`. Nothing is sent until the tool is called again with `confirm: true` and that `quote_id` |
 | **Base Sepolia** | Testnet for the Base L2 chain — where the DataProvenance contract is deployed |
-| **localhost** | Local hardhat node (chain 31337) — for development/testing with v2 contract |
+| **localhost** | Local hardhat node (chain 31337) — for development/testing |
 | **DataProvenance contract** | Smart contract that stores provenance records and emits `DataTransformed` events |
 | **Owner** | The address that owns the record: the wallet that anchored it, or the address given in `owner`. Only the owner can record transformations. |
 | **RESTRICTED status** | Status set via `restrict_original=true`; signals data should not be accessed directly. This server cannot undo it; the owner wallet (or a contract operator) can change it back with a direct contract call (`setDataStatus`, or `operatorSetDataStatus` for an operator) |

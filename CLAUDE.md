@@ -73,6 +73,20 @@ docker compose run --rm swarm-provenance-mcp
 pytest tests/test_docker.py -v -m docker
 ```
 
+### Publishing to PyPI
+
+`.github/workflows/publish.yml` publishes `swarm-provenance-mcp` to PyPI with trusted publishing (OIDC); no API token is stored anywhere. The workflow file name `publish.yml` and the environment names `pypi` and `testpypi` are part of the trust configuration on PyPI: renaming any of them stops publishing until PyPI is updated.
+
+- Release: set `version` in `pyproject.toml`, merge `development` into `main`, push the tag `vX.Y.Z` on a commit that is on `main`, then approve the run in the `pypi` environment. The build fails if the tag differs from the built version.
+- Dry run: Actions > Publish > Run workflow with "testpypi" checked. It builds, checks and publishes to TestPyPI only.
+- Every build runs `twine check --strict` and `scripts/check_dist.py`, which fails on a settings or key file, `.claude/`, `tests/` or `user-tests/` in an archive, a wrong distribution name, a missing command, or a missing `server.py`, `SKILLS.md` or contract ABI. `tests/test_publish.py` covers the script and the workflow.
+
+One-time setup (done for this repository):
+
+1. PyPI pending publisher (Your account > Publishing): project `swarm-provenance-mcp`, owner `datafund`, repository `swarm_provenance_MCP`, workflow `publish.yml`, environment `pypi`. The same on TestPyPI with environment `testpypi`.
+2. GitHub environments: `pypi` with required reviewers and deployment limited to tags `v*.*.*`; `testpypi` without the tag rule.
+3. Recommended: a tag ruleset for `v*` that only maintainers can bypass.
+
 ### Editor settings
 
 The repository commits no `.claude/settings.json` or `.mcp.json`. Put hooks, MCP servers and permissions in per-developer configuration: `.claude/settings.local.json` (gitignored), `~/.claude/settings.json`, or `claude mcp add --scope local|user`. A committed `.claude/**/*.json` (except `*.local.json`), `.mcp.json`, `.cursor/mcp.json` or `.cursor/hooks.json` must not contain a `hooks`, `mcpServers`, `statusLine`, `apiKeyHelper`, `enableAllProjectMcpServers` or `enabledMcpjsonServers` key, a non-empty `permissions.allow`, or a `permissions.defaultMode` other than `"default"`. `tests/test_editor_settings.py` enforces this. See "Editor settings" in README.md.

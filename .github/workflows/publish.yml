@@ -1,0 +1,133 @@
+# Publishes swarm-provenance-mcp to PyPI with trusted publishing (OIDC):
+# no API token is stored anywhere. PyPI trusts this workflow file
+# (publish.yml) in the GitHub environment `pypi`; both names are entered on
+# PyPI, so renaming either breaks publishing. Setup steps: CLAUDE.md,
+# "Publishing to PyPI".
+#
+# - A pushed tag vX.Y.Z on a commit that is on main publishes to PyPI.
+# - A manual run builds and checks the packages. With "testpypi" checked it
+#   also publishes them to TestPyPI (environment `testpypi`); it never
+#   publishes to PyPI.
+#
+# The check that the tag is on main guards against mistakes, not against a
+# person with write access: PyPI binds only the workflow file name and the
+# environment, so a tag on another branch with an edited publish.yml would
+# skip the check. The release gates are the `pypi` environment's
+# required reviewers and a tag ruleset that lets only maintainers create
+# v* tags.
+#
+# Every action is pinned to a full commit SHA; the comment names its release.
+name: Publish
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      testpypi:
+        description: "Publish the build to TestPyPI (a dry run; PyPI is never used)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Catches a tag pushed on the wrong commit: the tagged commit must be
+      # main's head or an ancestor of it. Not a security boundary (see the
+      # top of this file).
+      - name: Check that the tagged commit is on main
+        if: github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          commit=$(git rev-parse "${GITHUB_REF}^{commit}")
+          if ! git merge-base --is-ancestor "$commit" origin/main; then
+            echo "::error::${GITHUB_REF_NAME} ($commit) is not on main; only tags on main are published"
+            exit 1
+          fi
+          echo "${GITHUB_REF_NAME} ($commit) is on main"
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install the build tools
+        run: python -m pip install "build==1.6.1" "twine==7.0.0"
+
+      # The wheel is built from the sdist, so both hold the same files.
+      - name: Build the sdist and the wheel
+        run: python -m build
+
+      - name: Check the package metadata and README rendering
+        run: twine check --strict dist/*
+
+      # Lists both archives and fails on a version that differs from the tag,
+      # a settings or key file, .claude/ or tests/, or a missing command or extra.
+      - name: Check the archive contents and the version
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = "push" ]; then
+            python scripts/check_dist.py dist --tag "$GITHUB_REF_NAME"
+          else
+            python scripts/check_dist.py dist
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish to PyPI
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    environment:
+      name: pypi
+      url: https://pypi.org/project/swarm-provenance-mcp/
+    permissions:
+      id-token: write # trusted publishing; nothing else is needed
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  publish-testpypi:
+    name: Publish to TestPyPI
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.testpypi
+    runs-on: ubuntu-24.04
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/project/swarm-provenance-mcp/
+    permissions:
+      id-token: write # trusted publishing; nothing else is needed
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          # TestPyPI keeps every version: a second dry run of the same
+          # version skips the files that are already there.
+          skip-existing: true

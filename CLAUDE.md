@@ -77,7 +77,7 @@ pytest tests/test_docker.py -v -m docker
 
 `.github/workflows/publish.yml` publishes `swarm-provenance-mcp` to PyPI with trusted publishing (OIDC); no API token is stored anywhere. The workflow file name `publish.yml` and the environment names `pypi` and `testpypi` are part of the trust configuration on PyPI: renaming any of them stops publishing until PyPI is updated.
 
-- Release: set `version` in `pyproject.toml`, merge `development` into `main`, push the tag `vX.Y.Z` on a commit that is on `main`, then approve the run in the `pypi` environment. The build fails if the tag differs from the built version.
+- Release: follow `RELEASING.md` (set `version`, merge `development` into `main`, push the tag `vX.Y.Z` on `main`, approve the run in the `pypi` environment). The same tag also publishes the Docker image. The build fails if the tag differs from the built version.
 - Dry run: Actions > Publish > Run workflow with "testpypi" checked. It builds, checks and publishes to TestPyPI only.
 - Every build runs `twine check --strict` and `scripts/check_dist.py`, which fails on a settings or key file, `.claude/`, `tests/` or `user-tests/` in an archive, a wrong distribution name, a missing command, or a missing `server.py`, `SKILLS.md` or contract ABI. `tests/test_publish.py` covers the script and the workflow.
 

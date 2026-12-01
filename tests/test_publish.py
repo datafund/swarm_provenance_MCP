@@ -268,3 +268,28 @@ def test_publish_comment_does_not_call_the_main_check_a_security_boundary(workfl
     assert "required reviewers" in header
     assert "ruleset" in header
     assert re.search(r"(?i)mistake", header)
+
+
+# The packaging check on every pull request (tests.yml)
+
+@pytest.fixture(scope="module")
+def tests_workflow():
+    return (ROOT / ".github" / "workflows" / "tests.yml").read_text()
+
+
+def test_pull_requests_run_the_package_check(tests_workflow):
+    assert re.search(r"(?ms)^on:\n.*?^  pull_request:", tests_workflow)
+    job = _job(tests_workflow, "package")
+    assert "id-token" not in job
+    assert "python -m build" in job
+    assert "twine check --strict dist/*" in job
+    assert re.search(r"python scripts/check_dist\.py dist\s*$", job, re.M)
+    assert "--tag" not in job
+    for action in re.findall(r"(?m)^\s*-?\s*uses:\s*(\S+)", job):
+        assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", action), action
+
+
+def test_release_steps_are_documented():
+    text = (ROOT / "RELEASING.md").read_text()
+    for step in ("pyproject.toml", "git tag", "pypi", "TestPyPI", "ghcr.io/datafund/swarm-provenance-mcp"):
+        assert step in text, step

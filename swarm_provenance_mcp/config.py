@@ -1,11 +1,13 @@
 """Configuration management for the Swarm Provenance MCP server."""
 
+import ipaddress
 import logging
 import os
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlsplit
 
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
@@ -14,6 +16,46 @@ logger = logging.getLogger(__name__)
 ENV_FILE_VAR = "SWARM_PROVENANCE_ENV_FILE"
 CONFIG_DIR_NAME = "swarm-provenance-mcp"
 
+# PAYMENT_MODE values: "free" sends X-Payment-Mode: free (the gateway's
+# rate-limited free tier), "" sends no header. The server cannot pay x402.
+PAYMENT_MODES = ("free", "")
+
+GATEWAY_URL_RULE = (
+    "SWARM_GATEWAY_URL must be an http:// or https:// URL with a host and, if "
+    "given, a numeric port"
+)
+
+# Settings whose value can hold a secret: a URL can carry credentials or an
+# API key, and the wallet key is one. Their refusal text is never taken from
+# pydantic, whose message or context can quote the value.
+SECRET_SETTING_RULES = {
+    "swarm_gateway_url": GATEWAY_URL_RULE,
+    "chain_rpc_url": None,
+    "chain_rpc_urls": None,
+    "provenance_wallet_key": None,
+}
+
+
+def is_loopback_host(host: Optional[str]) -> bool:
+    """Whether ``host`` is localhost or a loopback address."""
+    if not host:
+        return False
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def is_plain_http_remote(url: str) -> bool:
+    """Whether ``url`` is plain http to a host other than this machine."""
+    try:
+        parts = urlsplit(url)
+        return parts.scheme.lower() == "http" and not is_loopback_host(parts.hostname)
+    except ValueError:
+        return False
+
 
 class Settings(BaseSettings):
     """Configuration settings for the MCP server."""
@@ -21,6 +63,7 @@ class Settings(BaseSettings):
     # Swarm Gateway Configuration
     swarm_gateway_url: str = Field(
         default="https://provenance-gateway.datafund.io",
+        repr=False,
         description="URL of the swarm_connect FastAPI gateway",
     )
 
@@ -42,7 +85,7 @@ class Settings(BaseSettings):
     )
 
     mcp_server_version: str = Field(
-        default="0.2.0",
+        default="0.3.0",
         description="Version of the MCP server",
     )
 
@@ -65,16 +108,19 @@ class Settings(BaseSettings):
 
     provenance_wallet_key: Optional[str] = Field(
         default=None,
+        repr=False,
         description="Private key for signing chain transactions (hex, with or without 0x)",
     )
 
     chain_rpc_url: Optional[str] = Field(
         default=None,
+        repr=False,
         description="Custom RPC endpoint URL (uses chain preset if not set)",
     )
 
     chain_rpc_urls: Optional[str] = Field(
         default=None,
+        repr=False,
         description="Comma-separated fallback RPC URLs, tried in order after CHAIN_RPC_URL",
     )
 
@@ -136,6 +182,39 @@ class Settings(BaseSettings):
         ge=24,
         description="Maximum duration_hours accepted by purchase_stamp and extend_stamp",
     )
+
+    @field_validator("swarm_gateway_url")
+    @classmethod
+    def _check_gateway_url(cls, value: str) -> str:
+        # Stored stripped: a pasted " https://..." must not reach base_url.
+        value = value.strip()
+        try:
+            parts = urlsplit(value)
+            host = parts.hostname
+            _ = parts.port  # ValueError for a port that is not 0-65535
+        except ValueError:
+            parts, host = None, None
+        if parts is None or parts.scheme.lower() not in ("http", "https") or not host:
+            raise ValueError(GATEWAY_URL_RULE)
+        if is_plain_http_remote(value):
+            logger.warning(
+                "SWARM_GATEWAY_URL uses plain http to %s: requests and uploads are "
+                "sent unencrypted. Use https unless the gateway is on a trusted "
+                "network.",
+                host,
+            )
+        return value
+
+    @field_validator("payment_mode")
+    @classmethod
+    def _check_payment_mode(cls, value: str) -> str:
+        mode = value.strip().lower()
+        if mode not in PAYMENT_MODES:
+            raise ValueError(
+                "PAYMENT_MODE must be 'free' (the gateway's free tier) or empty "
+                "(no payment header)"
+            )
+        return mode
 
     # No env file by default: only the global instance below reads one, from a
     # fixed location (see resolve_env_file). Unknown keys are ignored so a
@@ -268,15 +347,91 @@ def _warn_if_cwd_env_ignored(loaded: Optional[Path]) -> None:
     )
 
 
+class ConfigurationError(ValueError):
+    """A setting was refused. The message names the variables and the rules,
+    never the values: a URL can carry credentials."""
+
+
+def _error_items(error: ValidationError) -> list:
+    """The error's items, or [] if they cannot be read.
+
+    pydantic 2.0 to 2.3 reject the keyword arguments of errors() with a
+    TypeError (pyproject allows pydantic>=2.0), so fall back to the plain
+    call. Only ``loc`` and ``msg`` are used from the items: ``input``,
+    ``ctx`` and ``url`` can carry the refused value.
+    """
+    try:
+        return list(error.errors(include_input=False, include_url=False))
+    except TypeError:
+        pass
+    try:
+        return list(error.errors())
+    except Exception:
+        return []
+
+
+def _secret_refusal(field: str, name: str) -> str:
+    """Refusal text for a setting that can hold a secret, from this module's
+    own rule text only."""
+    rule = SECRET_SETTING_RULES[field]
+    if rule:
+        return rule
+    return (
+        f"{name}: the value was refused. It is not shown because it can hold "
+        "a secret."
+    )
+
+
+def _refusal_message(error: ValidationError) -> str:
+    """One line per refused setting: variable name and rule, without input."""
+    lines = []
+    for item in _error_items(error):
+        if not isinstance(item, dict):
+            continue
+        loc = item.get("loc")
+        field = str(loc[0]) if isinstance(loc, (tuple, list)) and loc else "?"
+        name = field.upper()
+        if field.lower() in SECRET_SETTING_RULES:
+            lines.append(_secret_refusal(field.lower(), name))
+            continue
+        rule = str(item.get("msg", "invalid value"))
+        rule = rule.removeprefix("Value error, ")
+        lines.append(rule if rule.startswith(name) else f"{name}: {rule}")
+    if not lines:
+        return "Invalid configuration. A setting was refused."
+    return "Invalid configuration. " + "; ".join(lines)
+
+
 def load_settings() -> Settings:
-    """Build Settings from the process environment and the resolved env file."""
+    """Build Settings from the process environment and the resolved env file.
+
+    Raises:
+        ConfigurationError: A setting was refused. It is raised after the
+            except block, so neither ``__cause__`` nor ``__context__`` holds
+            pydantic's error, whose repr quotes the input value.
+    """
     env_file = resolve_env_file()
     _warn_if_cwd_env_ignored(env_file)
-    return Settings(_env_file=env_file)
+    try:
+        return Settings(_env_file=env_file)
+    except ValidationError as e:
+        message = _refusal_message(e)
+    raise ConfigurationError(message) from None
 
 
-# Global settings instance
-settings = load_settings()
+# Global settings instance. A refused setting ends start-up with a short
+# message instead of a traceback. The SystemExit is meant for the server entry
+# point (importing the server is starting it). Library or test code that needs
+# to handle a refused setting should call load_settings() itself and catch
+# ConfigurationError.
+_refusal: Optional[str] = None
+try:
+    settings = load_settings()
+except ConfigurationError as e:
+    _refusal = f"swarm-provenance-mcp: {e}"
+if _refusal is not None:
+    # Raised outside the except block: no exception in its context chain.
+    raise SystemExit(_refusal) from None
 
 # Error text for write tools called without a wallet key.
 WALLET_KEY_HINT = wallet_key_hint()

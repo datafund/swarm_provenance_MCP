@@ -1,22 +1,23 @@
 [build-system]
-requires = ["setuptools>=61.0", "wheel"]
+# 77+: `license` as an SPDX expression and `license-files` (PEP 639)
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "swarm-provenance-mcp"
-version = "0.2.0"
-description = "MCP server for Swarm postage stamp management"
+version = "0.3.0"
+description = "MCP server that lets AI agents store, sign, anchor and verify data provenance on Swarm."
 readme = "README.md"
 requires-python = ">=3.10"
-license = {text = "MIT"}
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
     {name = "Datafund"}
 ]
-keywords = ["mcp", "swarm", "postage", "stamps", "decentralized"]
+keywords = ["mcp", "ai-agents", "data-provenance", "swarm", "notary", "verification", "blockchain", "decentralized-storage"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
@@ -38,6 +39,12 @@ dependencies = [
     # Imported directly (keccak); lower bound matches web3 7.x's own requirement.
     "eth-utils>=5,<6",
 ]
+
+[project.urls]
+Homepage = "https://github.com/datafund/swarm_provenance_MCP"
+Repository = "https://github.com/datafund/swarm_provenance_MCP"
+Issues = "https://github.com/datafund/swarm_provenance_MCP/issues"
+Documentation = "https://github.com/datafund/swarm_provenance_MCP#readme"
 
 [project.optional-dependencies]
 dev = [
@@ -71,6 +78,7 @@ where = ["."]
 include = ["swarm_provenance_mcp*"]
 
 [tool.setuptools.package-data]
+"swarm_provenance_mcp" = ["SKILLS.md"]
 "swarm_provenance_mcp.chain" = ["abi/*.json"]
 
 [tool.black]
@@ -91,14 +99,10 @@ python_functions = ["test_*"]
 addopts = "-v --tb=short --strict-markers --strict-config"
 asyncio_mode = "auto"
 markers = [
-    "slow: marks tests as slow (deselect with '-m \"not slow\"')",
     "integration: marks tests as integration tests requiring external services",
-    "security: marks tests as security-focused",
     "performance: marks tests as performance-focused",
-    "regression: marks tests as regression tests",
     "smoke: marks tests as smoke tests for quick validation",
     "docker: marks tests requiring a running Docker daemon",
-    "blockchain: marks tests exercising blockchain/chain code paths",
 ]
 filterwarnings = [
     "ignore::DeprecationWarning:pydantic.*",

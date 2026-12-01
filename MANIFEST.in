@@ -1,0 +1,7 @@
+# The sdist ships the package, README.md, LICENSE and pyproject.toml.
+# setuptools adds tests/test*.py by default; the suite does not run from the
+# sdist, and some tests need a wallet key or a live gateway.
+prune tests
+prune user-tests
+prune .claude
+global-exclude .env* *.key

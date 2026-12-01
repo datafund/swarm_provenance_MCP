@@ -121,6 +121,9 @@ def test_installed_server_answers_tools_list_over_stdio():
 class TestTestsStayOffProduction:
     def test_default_gateway_url_is_not_production(self):
         from swarm_provenance_mcp.config import settings
+        from tests.conftest import skip_if_production_run
+
+        skip_if_production_run()
 
         host = urlsplit(settings.swarm_gateway_url).hostname
         assert (
@@ -131,6 +134,10 @@ class TestTestsStayOffProduction:
     def test_requests_to_production_gateway_are_blocked(
         self, blocked_production_requests
     ):
+        from tests.conftest import skip_if_production_run
+
+        # In a run opted in to production the guard is off: never send then.
+        skip_if_production_run()
         # Check the guard is installed before sending anything, so this test can
         # never itself reach production.
         assert getattr(

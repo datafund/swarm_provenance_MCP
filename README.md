@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 > ⚠️ **ALPHA SOFTWARE - PROOF OF CONCEPT**
-> This software is in **Alpha stage** and should be considered a **Proof of Concept**. Use for testing and experimentation only. Not recommended for production use.
+> This software is **alpha** and should be considered a **Proof of Concept**. Use for testing and experimentation only. Not recommended for production use.
 
 > ⚠️ **DATA PERSISTENCE WARNING**
 > Storage on Swarm is **rented storage** with limited time periods. The default configuration uses very short rental periods (approximately **1 day**). **Do not expect uploaded data to persist longer than the rental period.** Data will become unavailable when the postage stamp expires.
@@ -12,7 +12,16 @@
 > ⚠️ **TESTNET NOTICE**
 > On-chain provenance features use **Base Sepolia (testnet)** by default. Testnet tokens have no monetary value and testnet state may be reset at any time. Do not rely on testnet anchoring for production data integrity. No warranties of any kind are provided.
 
+> **PAYMENTS**
+> This server cannot pay x402 requests. It uses the gateway's free tier (`PAYMENT_MODE=free`, the default) or sends no payment header. For paid use, run a similar operation from start to end instead of this server, with one of these:
+> - The [Swarm Provenance CLI](https://github.com/datafund/swarm_provenance_CLI): `swarm-prov-upload --x402`. See its [x402 setup guide](https://github.com/datafund/swarm_provenance_CLI/blob/main/docs/x402-setup.md).
+> - The [TypeScript SDK](https://github.com/datafund/swarm_provenance_SDK): `@datafund/swarm-provenance`, `ProvenanceClient` with `gatewayUrl` and the `payment` option. Set the payment network to the gateway's network. That option's format differs between SDK releases, so follow the README of the installed version, as shown on [npm](https://www.npmjs.com/package/@datafund/swarm-provenance).
+>
+> The default gateway of the CLI and SDK charges real USDC on Base mainnet.
+
 A Model Context Protocol (MCP) server for managing Swarm postage stamps and provenance data storage through a centralized FastAPI gateway. Enables AI agents to upload provenance data to the decentralized Swarm network for immutable storage and retrieve it by reference.
+
+**For AI agents:** follow the skill in [`skills/swarm-provenance-mcp/SKILL.md`](skills/swarm-provenance-mcp/SKILL.md) and the safe defaults in [`AGENTS.md`](AGENTS.md).
 
 ## Overview
 
@@ -22,10 +31,10 @@ This MCP server provides tools for AI agents to interact with Swarm postage stam
 
 This MCP server is specifically designed for provenance data use cases, leveraging Swarm's decentralized network to provide:
 
-- **Immutable Records**: Once uploaded, data cannot be altered, ensuring integrity
+- **Immutable Records**: Swarm addresses content by its hash, so the data stored under a reference cannot be changed. `download_data` checks content against its reference only in the cases its [reference check](#download_data) lists
 - **Decentralized Storage**: No single point of failure or central authority
 - **Provenance Metadata**: Support for structured provenance records with creator, timestamp, and lineage information
-- **Verifiable Authenticity**: Cryptographic integrity verification for uploaded data
+- **Reference Check on Download**: `download_data` recomputes the Swarm chunk address of content up to 4 KB and reports the content as verified only when that address equals the reference. References from `/bzz` uploads name a manifest and are reported as not checked; see [datafund/swarm_connect#499](https://github.com/datafund/swarm_connect/issues/499)
 
 ## Features
 
@@ -35,12 +44,12 @@ This MCP server is specifically designed for provenance data use cases, leveragi
 - **Extend Stamps**: Extend the duration of existing stamps
 - **Data Upload**: Upload data to Swarm network with stamp validation
 - **Data Download**: Download data from Swarm network by reference
-- **Provenance Storage**: Store data with provenance metadata for immutable, verifiable records
+- **Provenance Storage**: Store data with provenance metadata as immutable records whose on-chain registration you can check with `verify_hash`
 - **Health Monitoring**: Check gateway and Swarm network connectivity
 - **Chain Diagnostics** (optional): Check on-chain wallet balance and RPC connectivity for provenance anchoring
 - **On-Chain Anchoring** (optional): Register Swarm hashes on-chain for immutable provenance records
-- **Transformation Lineage** (optional): Record and trace data transformations through on-chain state reads (v2) or event logs (v1)
-- **Merge Transformations** (optional): Record N-to-1 merge transformations combining multiple source hashes into one
+- **Transformation Lineage** (optional): Record data transformations with [`record_transform`](#record_transform-optional--requires-chain_enabledtrue-and-provenance_wallet_key) and follow the lineage of a hash with [`get_provenance_chain`](#get_provenance_chain-optional--requires-chain_enabledtrue). For step-by-step workflows, see [Record a Transformation](swarm_provenance_mcp/SKILLS.md#b-record-a-transformation), [Multi-Step Pipeline](swarm_provenance_mcp/SKILLS.md#c-multi-step-pipeline) and [Transformation Chain](swarm_provenance_mcp/SKILLS.md#transformation-chain) in SKILLS.md
+- **Merge Transformations** (optional): Record N-to-1 merge transformations combining multiple source hashes into one with [`record_merge_transform`](#record_merge_transform-optional--requires-chain_enabledtrue-and-provenance_wallet_key). For the workflow, see [Merge Multiple Sources](swarm_provenance_mcp/SKILLS.md#d-merge-multiple-sources) in SKILLS.md
 
 ## Installation
 
@@ -50,12 +59,40 @@ This MCP server is specifically designed for provenance data use cases, leveragi
 - Internet connection (uses public gateway by default)
 - Optional: Self-hosted `swarm_connect` gateway service (see Gateway Options below)
 
-### Setup
+### From PyPI
+
+Run the server without installing it, with [uv](https://docs.astral.sh/uv/):
+```bash
+uvx swarm-provenance-mcp
+```
+
+Or install it:
+```bash
+pip install swarm-provenance-mcp
+```
+
+To use it in Claude Desktop, put this in `claude_desktop_config.json`:
+```json
+{
+  "mcpServers": {
+    "swarm-provenance": {
+      "command": "uvx",
+      "args": ["swarm-provenance-mcp"]
+    }
+  }
+}
+```
+
+Settings go in `~/.config/swarm-provenance-mcp/.env`, as described under [Configuration](#configuration).
+
+Maintainers: the release process is in [RELEASING.md](RELEASING.md).
+
+### From source
 
 1. Clone the repository:
 ```bash
 git clone https://github.com/datafund/swarm_provenance_MCP.git
-cd swarm_provenance_mcp
+cd swarm_provenance_MCP
 ```
 
 2. Create and activate a virtual environment:
@@ -117,10 +154,10 @@ described under [Configuration](#configuration): the container never sees
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `SWARM_GATEWAY_URL` | Gateway endpoint URL | `https://provenance-gateway.datafund.io` |
+| `SWARM_GATEWAY_URL` | Gateway endpoint URL (`http://` or `https://`; plain http to a remote host logs a warning) | `https://provenance-gateway.datafund.io` |
 | `DEFAULT_STAMP_DURATION_HOURS` | Default stamp duration in hours (min 24) | `25` |
 | `DEFAULT_STAMP_SIZE` | Default stamp size: `small`, `medium`, or `large` | `small` |
-| `PAYMENT_MODE` | Gateway payment tier (`free` = 3 write req/min) | `free` |
+| `PAYMENT_MODE` | Gateway payment tier: `free` (3 write req/min) or empty (no payment header); other values stop the server at start-up | `free` |
 
 ## Configuration
 
@@ -137,18 +174,18 @@ ignored, the server logs a warning at start-up.
 
 - `SWARM_PROVENANCE_ENV_FILE`: Explicit absolute path of the env file to load (see above)
 
-- `SWARM_GATEWAY_URL`: URL of the swarm_connect FastAPI gateway (default: `https://provenance-gateway.datafund.io`)
+- `SWARM_GATEWAY_URL`: URL of the swarm_connect FastAPI gateway (default: `https://provenance-gateway.datafund.io`). Must be `http://` or `https://` with a host and, if given, a numeric port (0 to 65535), or the server does not start. Plain `http://` to a host other than this machine logs a warning at start-up and adds a `health_check` recommendation. The `X-Payment-Mode` header is not sent on a redirect to another origin
 - `DEFAULT_STAMP_DURATION_HOURS`: Default stamp duration in hours, minimum 24 (default: `25`)
 - `DEFAULT_STAMP_SIZE`: Default stamp size — `small`, `medium`, or `large` (default: `small`)
-- `PAYMENT_MODE`: Gateway payment tier (default: `free` — rate limited to 3 write requests/minute)
+- `PAYMENT_MODE`: Gateway payment tier (default: `free`, rate limited to 3 write requests/minute). Set it to empty to send no payment header. Any other value stops the server at start-up, because this server cannot pay x402 requests
 
 #### Chain Anchoring (Optional)
 
 - `CHAIN_ENABLED`: Enable on-chain provenance anchoring (default: `false`)
 - `CHAIN_NAME`: Blockchain network — `base-sepolia` (testnet), `base` (mainnet), or `localhost` (local hardhat, chain 31337) (default: `base-sepolia`)
-- `PROVENANCE_WALLET_KEY`: Private key for chain transactions (hex, with or without 0x prefix)
-- `CHAIN_RPC_URL`: Custom RPC endpoint (uses chain preset if not set)
-- `CHAIN_RPC_URLS`: Comma-separated fallback RPC URLs, tried in order after `CHAIN_RPC_URL`
+- `PROVENANCE_WALLET_KEY`: Private key for chain transactions (hex, with or without 0x prefix). A key that is set but invalid is logged as an error at start-up; the server still starts with chain writes disabled, and the write tools, `chain_health` and `health_check` say why. Read-only chain tools keep working. Use each key in one server process at a time. Two server processes that sign with the same key, for example one started by a desktop client and one by a command-line tool, can pick the same nonce, and one of the transactions then fails
+- `CHAIN_RPC_URL`: Custom RPC endpoint (uses chain preset if not set). For `base-sepolia` and `base` the endpoint must report the preset's chain ID, or the server refuses it; see [Safety behavior](#safety-behavior)
+- `CHAIN_RPC_URLS`: Comma-separated fallback RPC URLs, tried in order after `CHAIN_RPC_URL`. The same chain ID check applies to each one; see [Safety behavior](#safety-behavior)
 - `CHAIN_CONTRACT`: Custom DataProvenance contract address (uses chain preset if not set). `CHAIN_CONTRACT_ADDRESS` is accepted too; `CHAIN_CONTRACT` wins if both are set
 - `CHAIN_EXPLORER_URL`: Custom block explorer URL (uses chain preset if not set)
 - `CHAIN_GAS_LIMIT`: Explicit gas limit for chain transactions (skips estimation if set)
@@ -156,15 +193,30 @@ ignored, the server logs a warning at start-up.
 - `CHAIN_SESSION_BUDGET_ETH`: Worst-case spend allowed per server session; each transaction reserves `gas limit x max fee` plus the L1 data fee allowance, and is charged its actual cost (L2 gas plus the receipt's `l1Fee` on Base) once mined (default: `0.002` on mainnet, `0.05` on testnets)
 - `CHAIN_L1_FEE_ALLOWANCE_ETH`: L1 data fee reserved per transaction on top of L2 gas (default: `0.000001`, about 100x the ~1e-8 ETH measured on Base mainnet on 2026-10-21; L2 gas there was 1e-6 to 3e-5 ETH per transaction)
 - `CHAIN_MAX_TX_PER_SESSION`: Chain transactions allowed per server session (default: `20` on mainnet, `500` on testnets)
-- `CHAIN_REQUIRE_CONFIRM`: Require a confirmed quote on gas-spending tools. Without `confirm: true` and a matching `quote_id` they send nothing and return a quote of the exact action (arguments, fee cap, remaining budget) with a `quote_id`: an HMAC over the tool and its validated arguments under a per-process key, single use, valid 10 minutes (default: mainnet only — any chain id other than 84532, 11155111, 31337 or 1337 counts as mainnet)
+- `CHAIN_REQUIRE_CONFIRM`: Require a confirmed quote on gas-spending tools. Without `confirm: true` and a matching `quote_id` they send nothing and return a quote of the exact action (arguments, fee cap, remaining budget) with a `quote_id`: an HMAC over the tool and its validated arguments under a per-process key, single use, valid 10 minutes (default: mainnet only — any chain id other than 84532, 11155111, 31337 or 1337 counts as mainnet). See [Safety behavior](#safety-behavior)
 - `MAX_STAMP_DURATION_HOURS`: Maximum `duration_hours` for `purchase_stamp` / `extend_stamp` (default: `8760`)
 
 When chain is enabled, additional tools become available: `chain_balance`, `chain_health`, `anchor_hash`, `verify_hash`, `get_provenance`, `record_transform`, `record_merge_transform`, `get_provenance_chain`, `set_storage_ref`, `lookup_by_storage_ref`. Blockchain dependencies (web3, eth-account) are included in the default install. Read-only tools (`verify_hash`, `get_provenance`, `get_provenance_chain`, `lookup_by_storage_ref`, `chain_health`) work without a wallet key; write tools (`anchor_hash`, `record_transform`, `record_merge_transform`, `set_storage_ref`) and `chain_balance` require `PROVENANCE_WALLET_KEY` with a funded wallet.
 
+#### Contract versions
+
+The DataProvenance contract has four deployments on Base Sepolia. They are named v1 to v4, in deployment order, as in the [contract repository](https://github.com/datafund/ConsentsBasedDataProvenance). The `base-sepolia` preset uses v4.
+
+| Version | Address | Lineage support |
+|---------|---------|-----------------|
+| v1 | `0x9a3c6F47B69211F05891CCb7aD33596290b9fE64` | `recordTransformation` only. It stores the description and links no records in contract state. The link is only in the `DataTransformed(originalDataHash, newDataHash, transformation)` event |
+| v2 | `0xD4a724CD7f5C4458cD2d884C2af6f011aC3Af80a` | All five lineage functions |
+| v3 | `0xb309dDe00819668ac74075813108659d4332D2cC` | All five lineage functions |
+| v4 (current) | `0x3945aDfd5Df9ab2F5cB4Ca0eb3D4384CC3650322` | All five lineage functions |
+
+The five lineage functions are `recordTransformation`, `recordMergeTransformation`, `getTransformationParents`, `getChildHashes` and `getTransformationLinks`.
+
+Use contract v3 or v4 with this server. `set_storage_ref` needs contract v4. On contract v1 and v2, the tools that read a record do not work: `anchor_hash`, `verify_hash`, `get_provenance`, `get_provenance_chain`, `set_storage_ref` and `lookup_by_storage_ref` ([#296](https://github.com/datafund/swarm_provenance_MCP/issues/296)).
+
 ### Upgrading from a `.env` in the repository
 
 Earlier versions read `.env` from the working directory, so the old setup was
-`cp .env.example .env` in the repository plus `"cwd": "/path/to/swarm_provenance_mcp"`
+`cp .env.example .env` in the repository plus `"cwd": "/path/to/swarm_provenance_MCP"`
 in `claude_desktop_config.json`. That file is no longer read: after upgrading, the server
 starts with the defaults (no wallet, `CHAIN_ENABLED=false`) and only logs a warning.
 
@@ -210,8 +262,8 @@ Purchase a new postage stamp.
 **Parameters:**
 - `duration_hours` (int): Duration in hours, minimum 24 (optional, uses default if not provided)
 - `size` (string): Stamp size — `"small"`, `"medium"`, or `"large"` (optional, uses default if not provided)
-- `depth` (int): Explicit depth override, bypasses size (optional, advanced use only)
-- `label` (string): Optional label for the stamp
+- `depth` (int): Explicit depth override, 17–22, bypasses size (optional, advanced use only)
+- `label` (string): Optional label for the stamp, at most 100 characters. If you omit it, the server generates a label of the form `mcp-<hex>`. The result shows it as "Label requested", because the gateway's answer does not confirm it; `list_stamps` shows the label the gateway stored
 
 **Example:**
 ```json
@@ -243,6 +295,15 @@ Get detailed information about a specific stamp.
 
 #### `list_stamps`
 List all available postage stamps.
+
+Each stamp's `Status` uses the same rule as `health_check`:
+- `Usable`: usable, and its `accessMode` is `shared` or absent. Only these stamps work with `upload_data`.
+- `Not usable by this server`: a `pool` stamp (gateway inventory), an `owned` stamp (registered to the wallet that paid for it) or another access mode. This server sends no wallet, so the gateway refuses its uploads.
+- `Not usable yet`: a writable stamp that may still be propagating. Poll `check_stamp_health`; do not buy another.
+- `Cannot become usable`: expired, about to expire, full, invalid depth, unreadable on the node, or not found on the node.
+- `Cannot be used: the batch ID is not in the expected format`: a usable or pending stamp without a valid batch ID. An upload needs the ID, so the server counts it as an entry it cannot read.
+
+`_next` is `upload_data` when a stamp is usable, `check_stamp_health` when a stamp is still propagating, and `purchase_stamp` otherwise. If the stamp list is unknown or incomplete (some entries are not in the expected format, or a usable or pending stamp has a batch ID that is not in the expected format), `_next` is `health_check`, never `purchase_stamp`. If no stamp is usable or pending and a stamp has an access mode the gateway does not document, `_next` is `check_stamp_health`, and the recommendation names that stamp's batch ID. If none of those stamps has a valid batch ID, no ID is named and the result does not recommend a purchase: `list_stamps` gives `_next: health_check` and `health_check` gives `_next: list_stamps`. If the same answer repeats, stop and report it to the gateway operator.
 
 **Parameters:** None
 
@@ -279,6 +340,7 @@ Upload data to the Swarm network with stamp validation.
 - `data` (string): Data content to upload (max 4096 bytes)
 - `stamp_id` (string): Postage stamp ID to use for upload
 - `content_type` (string): MIME type of the content (optional, default: "application/json")
+- `sign` (string): Signing method (optional). The only accepted value is `"notary"`; see **Signing with the notary** below. Omit it for an unsigned upload. Any other value returns a validation error
 
 **Example:**
 ```json
@@ -292,11 +354,35 @@ Upload data to the Swarm network with stamp validation.
 }
 ```
 
+**Signing with the notary:** Set `sign` to `"notary"` to have the gateway sign the data at upload time. Call `get_notary_info` first to check that signing is available. With `sign: "notary"`, `data` must be a JSON object with a top-level `data` field, for example `{"data": {...}, "signatures": []}`. The `signatures` field is optional and must be an array. The gateway adds its signature to it. `sign: "notary"` adds these 400 refusals to the errors of any upload:
+- 400 `INVALID_DOCUMENT_FORMAT` when `data` is not valid UTF-8 JSON, is not a JSON object with a `data` field, or has a `signatures` field that is not an array.
+- 400 `JSON_TOO_DEEP` when objects and arrays nest deeper than the gateway's limit. The gateway measures the depth on the whole document, the `{"data": ...}` envelope included. The limit is 64 levels by default, and the gateway operator can change it.
+- 400 `NOTARY_NOT_ENABLED` or 400 `NOTARY_NOT_CONFIGURED` when the notary is off.
+
+A signing failure inside the gateway, for example an unusable notary key, returns 500, not 400.
+
+The gateway stores the signed document as `application/json`, whatever `content_type` you send. The result reports the input size as "before signing", because the stored document is larger. The gateway's upload answer has no signature details, so the result says that a notary signature was requested and that the tool did not confirm it. To check the signature, read the `signatures` entry of the stored document (`download_data` returns it) and compare its `signer` with the address that `get_notary_info` returns.
+
 #### `download_data`
 Download data from the Swarm network using a reference hash.
 
 **Parameters:**
-- `reference` (string): Swarm reference hash of the data to download
+- `reference` (string): Swarm reference of the data to download: 64 hexadecimal characters, or 128 for an encrypted reference. Chain tools take only 64-character hashes
+
+**Result:** For text and JSON content, the result has two content blocks. Read both:
+1. A summary with the size, the SHA-256 of the original bytes, the `Reference check:` line (below), and the `_next` hints.
+2. The content, fenced as untrusted data. Control and bidirectional characters are escaped and the content is cut at about 16 KB, so this view is not byte-exact.
+
+A client that reads only the first block gets the summary, not the payload. Binary (non-UTF-8) content returns a single block that gives the size and SHA-256 and does not include the bytes. See [Safety behavior](#safety-behavior).
+
+**Reference check:** the result has one `Reference check:` line that says what was checked.
+- `verified`: the content is at most 4096 bytes, and its single-chunk Swarm address (BMT hash) equals the 64-character reference. The bytes are the chunk that the reference names.
+- `not checked`, with the reason. Nothing proves that the bytes belong to the reference:
+  - The content's chunk address does not equal the reference. The reference is then probably a manifest. A `/bzz` reference names a manifest root, whose address differs from the content's own chunk address. A Bee 2.8.2 upload recorded for the tests shows this (`tests/fixtures/bee_chunks.json`). The gateway stores data through Bee's `/bzz` endpoint, so references from `upload_data` most likely name a manifest. Only that last point comes from reading the gateway source; it was not confirmed with a live upload through the gateway. This server cannot follow a manifest to its content. A raw chunk endpoint on the gateway that would allow this is tracked in [datafund/swarm_connect#499](https://github.com/datafund/swarm_connect/issues/499).
+  - The content is larger than one chunk (4096 bytes).
+  - The reference is encrypted (128 hexadecimal characters).
+
+A `not checked` result is not a mismatch. It means the gateway's bytes are shown as received. The result also reports the SHA-256 of the bytes, which you can compare with a hash you trust.
 
 **Example:**
 ```json
@@ -351,7 +437,7 @@ Check whether the notary signing service is enabled and available on the gateway
 ```
 
 #### `health_check`
-Check gateway and Swarm network connectivity status. Returns an adaptive status including stamp availability, a `ready` flag indicating whether uploads can proceed, and recommendations for next steps.
+Check gateway and Swarm network connectivity status. Returns an adaptive status including stamp availability, a `ready` flag indicating whether uploads can proceed, and recommendations for next steps. `ready` is `false` when the gateway's Bee node reports no network (for example no connected peers), even if usable stamps exist. The output includes a `Swarm network:` line with the Bee node state.
 
 **Parameters:** None
 
@@ -390,13 +476,15 @@ Test blockchain RPC connectivity for on-chain provenance. Returns connection sta
 ```
 
 #### `anchor_hash` *(optional — requires `CHAIN_ENABLED=true` and `PROVENANCE_WALLET_KEY`)*
-Register a Swarm reference hash on the blockchain, creating an immutable provenance record with owner, timestamp, and data type. Costs gas. If the hash is already registered, returns the existing record without error.
+Register a hash on the blockchain, creating an immutable provenance record with owner, timestamp, and data type. Without `storage_ref`, `swarm_hash` is usually the Swarm reference from `upload_data`. With `storage_ref`, `swarm_hash` is the content hash (SHA-256 of the data) and `storage_ref` is the Swarm reference; the two must differ. Costs gas. If the hash is already registered to the expected owner (`owner`, or the wallet address), it returns the existing record without error. With `storage_ref`, this holds only when the record already links the same storage reference; otherwise it returns an error that shows the existing reference. If another address owns the record, it returns an error that shows both addresses, and it sends no transaction.
 
 **Parameters:**
-- `swarm_hash` (string, required): 64-character hex Swarm reference hash to anchor
-- `data_type` (string): Data type/category (default: `swarm-provenance`, max 64 chars)
-- `owner` (string): Ethereum address to register as owner (defaults to wallet address; requires delegate authorization for other addresses)
-- `storage_ref` (string): Optional 64-character hex storage reference to link bidirectionally. Enables reverse lookup via `lookup_by_storage_ref`
+- `swarm_hash` (string, required): 64-character hex hash to anchor. Without `storage_ref`, usually the Swarm reference from `upload_data`. With `storage_ref`, the content hash (SHA-256 of the data)
+- `data_type` (string): Data type/category (default: `swarm-provenance`). Must not be empty or only whitespace; at most 64 characters and 64 UTF-8 bytes
+- `owner` (string): Ethereum address to register as owner (defaults to wallet address; requires delegate authorization for other addresses). The wallet's own address and the zero address are refused; a mixed-case address must have a valid EIP-55 checksum
+- `storage_ref` (string): Optional 64-character hex storage reference to link bidirectionally: the Swarm reference that `upload_data` returned. Enables reverse lookup via `lookup_by_storage_ref`. Works with or without `owner`. With `owner`, the server calls the `registerDataFor` overload that takes a storage reference. A reference equal to `swarm_hash` or all zeros is refused
+- `confirm` (boolean): Set to `true`, together with `quote_id`, to send the transaction. See [Safety behavior](#safety-behavior)
+- `quote_id` (string): The `quote_id` from the quote for exactly these arguments (single use, valid for 10 minutes)
 
 **Example:**
 ```json
@@ -414,6 +502,7 @@ Check whether a Swarm reference hash is registered on the blockchain. Returns ve
 
 **Parameters:**
 - `swarm_hash` (string, required): 64-character hex Swarm reference hash to verify
+- `expected_owner` (string): Ethereum address the record must belong to. If the record belongs to another address, the result is an error that shows both addresses
 
 **Example:**
 ```json
@@ -448,7 +537,9 @@ Record a data transformation on-chain, linking the original data to its transfor
 - `original_hash` (string, required): 64-character hex Swarm reference of the original data (must be already anchored)
 - `new_hash` (string, required): 64-character hex Swarm reference of the transformed data
 - `description` (string): Description of the transformation (max 256 chars, e.g., "Anonymized PII")
-- `restrict_original` (boolean): If true, set the original data status to RESTRICTED after recording the transformation (default: false)
+- `restrict_original` (boolean): If true, set the original data status to RESTRICTED after recording the transformation (default: false). This sends two transactions, and a quote covers both
+- `confirm` (boolean): Set to `true`, together with `quote_id`, to send the transaction. See [Safety behavior](#safety-behavior)
+- `quote_id` (string): The `quote_id` from the quote for exactly these arguments (single use, valid for 10 minutes)
 
 **Example:**
 ```json
@@ -456,7 +547,7 @@ Record a data transformation on-chain, linking the original data to its transfor
   "name": "record_transform",
   "arguments": {
     "original_hash": "a1b2c3d4e5f6789abcdef0123456789abcdef0123456789abcdef0123456789a",
-    "new_hash": "b2c3d4e5f6789abcdef0123456789abcdef0123456789abcdef0123456789ab",
+    "new_hash": "b2c3d4e5f6789abcdef0123456789abcdef0123456789abcdef0123456789abc",
     "description": "Filtered for region EU",
     "restrict_original": false
   }
@@ -464,13 +555,15 @@ Record a data transformation on-chain, linking the original data to its transfor
 ```
 
 #### `record_merge_transform` *(optional — requires `CHAIN_ENABLED=true` and `PROVENANCE_WALLET_KEY`)*
-Record an N-to-1 merge transformation on-chain, combining multiple source hashes into a single new hash. All source hashes must be already anchored. Costs gas. Requires a v2 contract (`localhost` or upgraded deployments).
+Record an N-to-1 merge transformation on-chain, combining multiple source hashes into a single new hash. All source hashes must be already anchored. Costs gas. Needs contract v2 or later; see [Contract versions](#contract-versions). The default Base Sepolia contract supports merges.
 
 **Parameters:**
 - `source_hashes` (array of strings, required): 2–50 source Swarm reference hashes to merge (each 64-character hex)
 - `new_hash` (string, required): 64-character hex Swarm reference of the merged result
 - `description` (string): Description of the merge transformation (max 256 chars)
-- `new_data_type` (string): Data type for the merged result (default: `"merged"`, max 64 chars)
+- `new_data_type` (string): Data type for the merged result (default: `"merged"`). Must not be empty or only whitespace; at most 64 characters and 64 UTF-8 bytes
+- `confirm` (boolean): Set to `true`, together with `quote_id`, to send the transaction. See [Safety behavior](#safety-behavior)
+- `quote_id` (string): The `quote_id` from the quote for exactly these arguments (single use, valid for 10 minutes)
 
 **Example:**
 ```json
@@ -479,9 +572,9 @@ Record an N-to-1 merge transformation on-chain, combining multiple source hashes
   "arguments": {
     "source_hashes": [
       "a1b2c3d4e5f6789abcdef0123456789abcdef0123456789abcdef0123456789a",
-      "b2c3d4e5f6789abcdef0123456789abcdef0123456789abcdef0123456789ab"
+      "b2c3d4e5f6789abcdef0123456789abcdef0123456789abcdef0123456789abc"
     ],
-    "new_hash": "c3d4e5f6789abcdef0123456789abcdef0123456789abcdef0123456789abc",
+    "new_hash": "c3d4e5f6789abcdef0123456789abcdef0123456789abcdef0123456789abcde",
     "description": "Merged EU and US datasets",
     "new_data_type": "merged-dataset"
   }
@@ -489,7 +582,15 @@ Record an N-to-1 merge transformation on-chain, combining multiple source hashes
 ```
 
 #### `get_provenance_chain` *(optional — requires `CHAIN_ENABLED=true`)*
-Follow the transformation lineage for a Swarm hash. On v2 contracts, uses state reads for fast traversal; on v1 contracts, walks through event logs. Shows how data evolved — from original to each derived version. Read-only — no gas or wallet key required.
+Follow the transformation lineage for a Swarm hash. The tool reads the links from the contract state. Shows how data evolved — from original to each derived version. Read-only — no gas or wallet key required. For the contract versions it works on, see [Contract versions](#contract-versions).
+
+Each node in the output lists its parent hashes, and each transformation prints as an edge: `Edge: <parent_hash> -> <child_hash>: "<description>"`.
+
+The tool returns the nodes it could read. When the lineage is partial, the output starts with an `INCOMPLETE` banner and `_next` is `get_provenance_chain`. The banner lists:
+- each node whose record or links could not be read, with a fixed label and the exception class name;
+- each node that `max_depth` stopped at, marked "not expanded" (this is not an error).
+
+The banner ends with a `Retry:` line: call `get_provenance_chain` on the named hash, or with a larger `max_depth`. RPC transport errors are not reported this way: the server fails over to the next RPC endpoint, or returns a retryable error.
 
 **Parameters:**
 - `swarm_hash` (string, required): 64-character hex Swarm reference hash to trace lineage for
@@ -512,6 +613,8 @@ Attach a Swarm storage reference to an existing on-chain record. Set-once: canno
 **Parameters:**
 - `data_hash` (string, required): 64-character hex data hash of the existing on-chain record
 - `storage_ref` (string, required): 64-character hex storage reference to link (e.g. Swarm reference)
+- `confirm` (boolean): Set to `true`, together with `quote_id`, to send the transaction. See [Safety behavior](#safety-behavior)
+- `quote_id` (string): The `quote_id` from the quote for exactly these arguments (single use, valid for 10 minutes)
 
 **Example:**
 ```json
@@ -519,7 +622,7 @@ Attach a Swarm storage reference to an existing on-chain record. Set-once: canno
   "name": "set_storage_ref",
   "arguments": {
     "data_hash": "a1b2c3d4e5f6789abcdef0123456789abcdef0123456789abcdef0123456789a",
-    "storage_ref": "b2c3d4e5f6789abcdef0123456789abcdef0123456789abcdef0123456789ab"
+    "storage_ref": "b2c3d4e5f6789abcdef0123456789abcdef0123456789abcdef0123456789abc"
   }
 }
 ```
@@ -535,7 +638,7 @@ Reverse lookup: find the on-chain provenance record by its Swarm storage referen
 {
   "name": "lookup_by_storage_ref",
   "arguments": {
-    "storage_ref": "b2c3d4e5f6789abcdef0123456789abcdef0123456789abcdef0123456789ab"
+    "storage_ref": "b2c3d4e5f6789abcdef0123456789abcdef0123456789abcdef0123456789abc"
   }
 }
 ```
@@ -553,7 +656,7 @@ _next: <recommended_tool>        # The logical next tool to call
 _related: <tool1>, <tool2>       # Other relevant tools
 ```
 
-Hints are contextual — for example, `list_stamps` suggests `_next: upload_data` when usable stamps exist, but `_next: purchase_stamp` when none are available.
+Hints are contextual. For example, `list_stamps` suggests `_next: upload_data` when a stamp this server can write to is usable, `_next: check_stamp_health` when such a stamp is still propagating, and `_next: purchase_stamp` otherwise. Two cases never suggest a purchase: an unknown or incomplete stamp list gives `_next: health_check`, and a stamp with an access mode the gateway does not document gives `_next: check_stamp_health` and names its batch ID. If none of those stamps has a valid batch ID, no ID is named and the result does not recommend a purchase: `list_stamps` gives `_next: health_check` and `health_check` gives `_next: list_stamps`. If the same answer repeats, stop and report it to the gateway operator.
 
 #### Error Responses
 
@@ -564,8 +667,12 @@ retryable: true|false            # Whether retrying the same call may succeed
 _next: <recovery_tool>           # Tool to call for recovery
 ```
 
-- **retryable: true** — transient errors (timeouts, rate limits, 502/503/504). Wait and retry.
+- **retryable: true** — transient errors (timeouts, rate limits, 502/503/504). Wait and retry. An answer from the gateway that this server cannot read (not valid JSON, incomplete, or with a corrupt encoding) is also `retryable: true` for read tools.
 - **retryable: false** — permanent errors (validation failures, unknown tools). Fix input and try a different approach.
+- **Outcome unknown**: the request reached the gateway, but no usable answer came back, so the write may already have happened. These results are `retryable: false`. They cover these cases:
+  - `purchase_stamp` and `extend_stamp`: an answer that cannot be read (not valid JSON, a number too long to convert, nested too deeply, a corrupt content encoding, or an incomplete body), a read timeout, a connection dropped after the request was sent, HTTP 500, 502 or 504, and an answer that is not an object. For `purchase_stamp`, also an answer without a valid batch ID. Do not repeat the write: follow `_next` (`list_stamps` or `get_stamp_status`) to check whether it happened.
+  - `upload_data`: only an answer that cannot be read, or an answer without a valid reference. The reference is unknown. Uploading the same data again normally returns the same reference and uses stamp capacity again; for a signed upload (`sign: "notary"`), do not upload again, because it creates a second signed document.
+- **Payment required (HTTP 402)** — the gateway has x402 payment enabled and refused a write (`purchase_stamp`, `upload_data`, `extend_stamp`). The error shows the gateway's payment details (amount, asset, network, recipient) and the options. The details come from the x402 v2 `PAYMENT-REQUIRED` header when the gateway sends one, else from the response body. When the gateway offers a version other than v1, the error also names the offered versions (for example `x402 versions offered: v1 and v2`). This server cannot pay x402 requests yet. The error names the paid alternative for a similar operation, run from start to end outside this server: for `purchase_stamp` and `upload_data`, the CLI (`swarm-prov-upload --gateway-url <gateway URL> --x402 upload --file <path>`, which buys a stamp and uploads) or the SDK (`@datafund/swarm-provenance`, `ProvenanceClient` with `gatewayUrl` set to `<gateway URL>` and the `payment` option; set the payment network to the gateway's network. That option's format differs between SDK releases, so follow the README of the installed version); for `extend_stamp`, the CLI (`swarm-prov-upload --gateway-url <gateway URL> --x402 stamps extend <stamp_id> --duration-hours <hours>`; the released CLI 0.12.0 cannot pay for an extension, so install the CLI from its development branch), because the SDK has no method that extends a stamp. Set the CLI's network and wallet as its [docs/x402-setup.md](https://github.com/datafund/swarm_provenance_CLI/blob/main/docs/x402-setup.md) says.
 
 #### Adaptive Health Check
 
@@ -578,14 +685,55 @@ _recommendations:                # Actionable suggestions (only when issues exis
 _gateway: <url> (connected|unreachable)
 ```
 
+The output also has a `Swarm network:` line: `connected (...)`, `DEGRADED (...)`, or `not reported by gateway`. When it is `DEGRADED`, `ready` is `false` even if stamps are usable, because uploads may not propagate.
+
+`ready` is true only when the server has a usable stamp it can write to: a `shared` stamp, or one without an `accessMode` (older gateways). `pool` stamps (gateway inventory) and `owned` stamps (registered to the wallet that paid for them) are counted separately, because the gateway refuses writes from this server to them. A writable stamp that is not usable yet (still propagating) leads to `_next: check_stamp_health`, not to a purchase.
+
+Three more cases never lead to a purchase:
+- A degraded Swarm network with a usable stamp gives `_next: health_check`. Call it again after the gateway operator fixes the Bee node's network connection.
+- An unknown or incomplete stamp list gives `_next: list_stamps`. If the same answer repeats, stop and report it to the gateway operator.
+- An access mode the gateway does not document, with no usable or pending stamp, gives `_next: check_stamp_health`, and the recommendation names the stamp's batch ID. If none of those stamps has a valid batch ID, no ID is named and the result does not recommend a purchase: `list_stamps` gives `_next: health_check` and `health_check` gives `_next: list_stamps`. If the same answer repeats, stop and report it to the gateway operator.
+
+### Safety behavior
+
+These behaviors apply when `CHAIN_ENABLED=true` unless noted.
+
+#### Confirmed quotes for spending tools
+
+`anchor_hash`, `record_transform`, `record_merge_transform` and `set_storage_ref` accept `confirm` and `quote_id`. A confirmed quote is required on mainnet (any chain ID other than 84532, 11155111, 31337 or 1337), or on any chain when `CHAIN_REQUIRE_CONFIRM=true`. `CHAIN_REQUIRE_CONFIRM=false` turns it off. On the testnet default it is off. When confirmation is off, there is no quote step: `confirm` and `quote_id` are ignored and an ordinary call sends the transaction directly.
+
+When confirmation is required:
+
+1. Call the tool with its normal arguments. The server sends no transaction and returns a quote: the action, the number of transactions, the fee cap, the current fee, the remaining session budget, and a `quote_id`.
+2. Get the user's approval.
+3. Call the tool again with the same arguments, `confirm: true`, and the `quote_id`.
+
+A `quote_id` is valid for 10 minutes, works once, and works only for the tool and arguments it was issued for. Hash and address values are compared without regard to letter case. It is valid only in the server process that issued it, so a restart invalidates it. If `confirm` is `true` but the `quote_id` is missing, expired, used or for different arguments, the server sends nothing and returns a new quote. This no-send behavior applies only when confirmation is required.
+
+#### Untrusted content
+
+Text that anyone can write is treated as data, not instructions: `download_data` content, stamp labels, and on-chain data types and transformation descriptions. Multi-line content, such as a download, is placed in a fenced block with a warning, escaped, and capped at 16 KB. Single-line fields are quoted and capped at 200 characters. Lines in this content that look like server hints are marked as quoted. On-chain lists (transformations, accessors) show at most 50 entries.
+
+#### RPC address redaction
+
+An RPC URL can carry an API key in its path or query. Chain tool results show the configured RPC URLs as scheme, host and port only. In server logs, RPC URLs in error text are cut the same way: credentials, path and query are removed and scheme, host and port are kept. Connection labels in log messages show the host only. The gateway URL appears in the start-up log and in `health_check` without credentials, query or fragment. Request errors never include the gateway URL's credentials, query or fragment. Faucet and explorer links are not changed.
+
+#### Chain ID pinning
+
+For `CHAIN_NAME=base-sepolia` and `CHAIN_NAME=base`, the chain ID is fixed by the preset and never taken from the RPC. At start-up the server checks the primary RPC. If it reports another chain, the server refuses to start. Your MCP client may then show only a generic message such as "server disconnected"; the reason is in the server's stderr log. Each endpoint, including each `CHAIN_RPC_URLS` fallback, is also checked before its first read, and a write checks the chain ID again before signing. If every fallback is on the wrong chain, the tool returns a chain ID mismatch error. Only `CHAIN_NAME=localhost` with a custom RPC detects the chain ID from the RPC. Fix `CHAIN_RPC_URL`, `CHAIN_RPC_URLS` or `CHAIN_NAME` so they match.
+
+#### Contract check
+
+Before the first write, the server checks that `CHAIN_CONTRACT` (or the preset address) holds DataProvenance contract code. If every endpoint that answers reports no code, the write tools are disabled and report the reason, `health_check` and `chain_health` report it too, and the server checks again before each write. Read-only tools are not disabled by this write check and can still be called. They use the same configured contract, so they can return their own RPC or contract-read errors. If no RPC answers in time, the check runs again before the first transaction.
+
 ### MCP Prompts
 
 The server provides workflow prompts that agents can invoke via `prompts/list` and `prompts/get`. These give step-by-step instructions for common tasks:
 
 | Prompt | Description | Arguments |
 |--------|-------------|-----------|
-| `provenance-upload` | Upload data to Swarm: health check, stamp selection, upload, verify | `data` (required), `content_type` (optional) |
-| `provenance-verify` | Download and verify existing data by reference | `reference` (required) |
+| `provenance-upload` | Upload data to Swarm: health check, stamp selection, upload, download to confirm | `data` (required), `content_type` (optional) |
+| `provenance-verify` | Download existing data by reference, inspect it, and report what the reference check covered | `reference` (required) |
 | `stamp-management` | Review stamp inventory, diagnose issues, recommend actions | none |
 | `provenance-chain-workflow` | End-to-end on-chain provenance: store, anchor, and optionally record a transformation | `data` (required), `transform_description` (optional) |
 
@@ -608,7 +756,7 @@ docker build -t swarm-provenance-mcp .
 To tag with a specific version:
 
 ```bash
-docker build --build-arg VERSION=0.2.0 -t swarm-provenance-mcp:0.2.0 .
+docker build --build-arg VERSION=0.3.0 -t swarm-provenance-mcp:0.3.0 .
 ```
 
 ### Running
@@ -682,7 +830,7 @@ Add to your `claude_desktop_config.json`:
 git clone https://github.com/datafund/swarm_provenance_MCP.git
 
 # Navigate to the project directory
-cd swarm_provenance_mcp
+cd swarm_provenance_MCP
 
 # Create and activate virtual environment
 python3 -m venv venv
@@ -699,30 +847,32 @@ cp .env.example ~/.config/swarm-provenance-mcp/.env
 
 3. **Configure MCP Server**: Add to Claude Desktop's configuration file:
 
-**macOS/Linux** (`~/Library/Application Support/Claude/claude_desktop_config.json`):
+**macOS** (`~/Library/Application Support/Claude/claude_desktop_config.json`):
 ```json
 {
   "mcpServers": {
     "swarm-provenance": {
-      "command": "/path/to/swarm_provenance_mcp/run.sh"
+      "command": "/path/to/swarm_provenance_MCP/run.sh"
     }
   }
 }
 ```
+
+**Linux**: the macOS path above does not exist on Linux. Use the same `command` in the configuration file of your MCP client.
 
 **Windows** (`%APPDATA%\Claude\claude_desktop_config.json`):
 ```json
 {
   "mcpServers": {
     "swarm-provenance": {
-      "command": "C:\\path\\to\\swarm_provenance_mcp\\venv\\Scripts\\python.exe",
+      "command": "C:\\path\\to\\swarm_provenance_MCP\\venv\\Scripts\\python.exe",
       "args": ["-m", "swarm_provenance_mcp.server"]
     }
   }
 }
 ```
 
-*Note: Replace `/path/to/swarm_provenance_mcp` with the actual path where you cloned the repository.*
+*Note: Replace `/path/to/swarm_provenance_MCP` with the actual path where you cloned the repository.*
 
 The `run.sh` launcher (macOS/Linux) starts the server from the repo's venv, with the repo as working directory. The working directory does not affect configuration: settings come from the env file described above, and a `.env` in the repository is no longer read (see [Upgrading from a `.env` in the repository](#upgrading-from-a-env-in-the-repository); the server logs a warning if it finds one). If the venv stops working — typically after moving or renaming the repo directory — it rebuilds it automatically. Make it executable once with `chmod +x run.sh`.
 
@@ -738,7 +888,7 @@ To enable blockchain anchoring, add an `"env"` block to the config. You can use 
 {
   "mcpServers": {
     "swarm-provenance": {
-      "command": "/path/to/swarm_provenance_mcp/run.sh",
+      "command": "/path/to/swarm_provenance_MCP/run.sh",
       "env": {
         "CHAIN_ENABLED": "true",
         "PROVENANCE_WALLET_KEY": "0x...your_private_key_here..."
@@ -909,8 +1059,8 @@ This MCP server is designed to work with AI agents that support the Model Contex
 2. **Monitor usage**: Check stamp status and utilization
 3. **Optimize costs**: List stamps to find the most suitable ones for tasks
 4. **Store provenance data**: Upload data with provenance metadata to immutable decentralized storage
-5. **Verify data integrity**: Retrieve and verify immutable records from Swarm network
-6. **Data lifecycle management**: Handle complete provenance workflows from creation to verification
+5. **Retrieve records**: Download records from the Swarm network by reference. Content up to 4 KB is checked against a reference that names a single chunk; see the `download_data` reference check
+6. **Data lifecycle management**: Handle complete provenance workflows from creation to retrieval and on-chain checks
 7. **Track data lineage**: Record transformations and trace the full provenance chain of derived data
 8. **Automate workflows**: Integrate stamp management and data storage into larger AI workflows
 
@@ -922,9 +1072,9 @@ This MCP server is designed to work with AI agents that support the Model Contex
 2. **Authentication errors**: Check that the gateway doesn't require authentication
 3. **Invalid stamp IDs**: Verify stamp IDs are valid batch IDs from the Swarm network
 4. **Timeout errors**: Increase timeout values if operations are taking too long
-5. **Chain: "wallet key not configured"**: Set `PROVENANCE_WALLET_KEY` in the MCP client's `"env"` block or in the env file (`~/.config/swarm-provenance-mcp/.env`, see [Configuration](#configuration)) for write operations (`anchor_hash`, `record_transform`, `set_storage_ref`). Read-only tools work without it.
+5. **Chain: "wallet key not configured"**: Set `PROVENANCE_WALLET_KEY` in the MCP client's `"env"` block or in the env file (`~/.config/swarm-provenance-mcp/.env`, see [Configuration](#configuration)) for write operations (`anchor_hash`, `record_transform`, `set_storage_ref`). Read-only tools work without it. If the error says the key is not a valid private key, fix the value (64 hexadecimal characters, with or without 0x) and restart the server.
 6. **Chain: "insufficient funds"**: Fund your wallet with testnet ETH (Base Sepolia faucet) or bridge ETH to Base mainnet. Run `chain_balance` for guidance.
-7. **Chain: "already registered"**: The hash is already anchored on-chain. Use `get_provenance` to view the existing record.
+7. **Chain: "already registered"**: The hash is already anchored on-chain. If the result is an error, another address owns the record. Registration is first-come, so to anchor a record you own, change the content, upload it again, and anchor the new hash. Use `get_provenance` to view the existing record.
 8. **Chain: "transformation already recorded"**: The `(original → new)` link already exists on-chain. No gas spent — use `get_provenance_chain` to verify the lineage.
 9. **Chain: "too few/many sources"**: `record_merge_transform` requires 2–50 source hashes. Adjust the `source_hashes` array accordingly.
 

@@ -62,12 +62,12 @@ await mcpClient.call('upload_data', {
 ## 🔗 Specific Use Cases for Our Swarm Provenance MCP
 
 ### **Content Creators:**
-- **Journalists** - Verify source documents and maintain attribution chains
+- **Journalists** - Record when source documents were stored and maintain attribution chains
 - **Researchers** - Track data lineage and ensure reproducibility
 - **Artists** - Prove authenticity and ownership of digital works
 
 ### **Organizations:**
-- **Legal Firms** - Maintain tamper-proof evidence chains
+- **Legal Firms** - Record on-chain when evidence was stored and how it was derived
 - **Healthcare** - Patient data with verified provenance
 - **Financial Services** - Transaction records with immutable trails
 - **Government** - Public records with transparency guarantees
@@ -107,12 +107,12 @@ This makes our server valuable across a wide ecosystem of AI-powered application
 
 ## 📋 Available MCP Tools
 
-Our Swarm Provenance MCP server currently provides these tools:
+Our Swarm Provenance MCP server provides these 20 tools. The 10 chain tools are listed only when `CHAIN_ENABLED=true`:
 
 - `purchase_stamp` - Create new postage stamps for data uploads
 - `get_stamp_status` - Check stamp details and utilization
-- `list_stamps` - List local stamps with access mode (owned/shared)
-- `extend_stamp` - Add funds to existing stamps
+- `list_stamps` - List local stamps with access mode (shared/owned/pool; this server can upload only to shared stamps)
+- `extend_stamp` - Extend an existing stamp's time to live by `duration_hours` (does not add storage capacity)
 - `upload_data` - Store data on Swarm network (4KB limit)
 - `download_data` - Retrieve data from Swarm by reference
 - `check_stamp_health` - Diagnose stamp upload readiness with errors/warnings
@@ -125,7 +125,12 @@ Our Swarm Provenance MCP server currently provides these tools:
 - `verify_hash` - Check if hash is registered on-chain *(requires `CHAIN_ENABLED=true`, read-only)*
 - `get_provenance` - Retrieve full on-chain provenance record *(requires `CHAIN_ENABLED=true`, read-only)*
 - `record_transform` - Record data transformation linking original to new hash *(requires `CHAIN_ENABLED=true` + wallet key, costs gas)*
+- `record_merge_transform` - Record an N-to-1 merge of 2 to 50 anchored source hashes into one new hash *(requires `CHAIN_ENABLED=true` + wallet key, costs gas)*
 - `get_provenance_chain` - Follow transformation lineage tree *(requires `CHAIN_ENABLED=true`, read-only)*
+- `set_storage_ref` - Attach a Swarm storage reference to an existing on-chain record, set once, owner only *(requires `CHAIN_ENABLED=true` + wallet key, costs gas)*
+- `lookup_by_storage_ref` - Find the on-chain record linked to a storage reference *(requires `CHAIN_ENABLED=true`, read-only)*
+
+The tools that cost gas (`anchor_hash`, `record_transform`, `record_merge_transform`, `set_storage_ref`) take `confirm` and `quote_id`. On mainnet, or with `CHAIN_REQUIRE_CONFIRM=true`, the first call sends nothing and returns a quote with a `quote_id`; after the user approves, call the tool again with the same arguments, `confirm: true` and the `quote_id`. See "Confirmed quotes for spending tools" in the README.
 
 ## 🧭 Agent Workflow Guidance
 
@@ -163,13 +168,14 @@ This allows agents to call `health_check` once and immediately know what to do n
 
 ### MCP Prompts (Workflow Templates)
 
-The server registers prompts that agents can invoke via `prompts/list` and `prompts/get` to get step-by-step workflow instructions:
+The server registers four prompts that agents can invoke via `prompts/list` and `prompts/get` to get step-by-step workflow instructions:
 
 | Prompt | Use case | Arguments |
 |--------|----------|-----------|
-| `provenance-upload` | Full upload workflow: health check → stamp → upload → verify | `data`, `content_type` |
+| `provenance-upload` | Full upload workflow: health check → stamp → upload → download to confirm | `data`, `content_type` |
 | `provenance-verify` | Download and inspect existing data by reference | `reference` |
 | `stamp-management` | Review inventory, diagnose issues, extend or purchase | none |
+| `provenance-chain-workflow` | Store data on Swarm, anchor it on-chain, and optionally record a transformation | `data`, `transform_description` (optional) |
 
 Prompts are higher-level than individual tools — they describe multi-step workflows so agents know the full sequence without relying on per-tool `_next` hints alone.
 
@@ -178,14 +184,14 @@ Prompts are higher-level than individual tools — they describe multi-step work
 ### **Research Workflow:**
 1. AI agent purchases stamp for data storage
 2. Uploads research dataset with metadata
-3. Shares Swarm reference for peer verification
+3. Shares the Swarm reference so peers can retrieve the dataset and look up its on-chain record
 4. Maintains immutable record of data provenance
 
-### **Content Verification:**
-1. Journalist uploads source documents
-2. AI verifies document integrity over time
-3. Provides tamper-proof evidence chains
-4. Enables transparent fact-checking processes
+### **Source Documents:**
+1. Journalist uploads source documents and anchors their Swarm references on-chain
+2. Anyone can call `verify_hash` to check that a reference is registered on-chain, with its owner and time
+3. `download_data` reports content as verified only when it is at most 4096 bytes and its single-chunk Swarm address equals the reference. References from `/bzz` uploads name a manifest; references from `upload_data` most likely do too, so they are usually reported as not checked. Checking those needs a raw chunk endpoint on the gateway, tracked in [datafund/swarm_connect#499](https://github.com/datafund/swarm_connect/issues/499)
+4. Fact-checkers compare the downloaded documents with the on-chain record
 
 ### **Development Pipeline:**
 1. CI/CD system stores build artifacts

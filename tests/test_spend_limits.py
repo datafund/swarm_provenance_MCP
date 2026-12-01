@@ -113,6 +113,47 @@ class TestDefaults:
         assert not guard.mainnet
         assert guard.max_txs == TESTNET_DEFAULTS.max_txs
 
+    @pytest.mark.parametrize("chain_id", [84532, 11155111, 31337, 1337])
+    def test_testnet_ids_get_testnet_limits(self, chain_id):
+        guard = SpendGuard(chain_id)
+        assert not guard.mainnet
+        assert guard.max_fee_wei == int(TESTNET_DEFAULTS.max_fee_gwei * GWEI)
+        assert guard.budget_wei == int(TESTNET_DEFAULTS.budget_eth * ETH)
+        assert guard.max_txs == TESTNET_DEFAULTS.max_txs
+
+    @pytest.mark.parametrize("chain_id", [BASE_MAINNET, 999_999])
+    def test_mainnet_ids_get_mainnet_limits(self, chain_id):
+        guard = SpendGuard(chain_id)
+        assert guard.mainnet
+        assert guard.max_fee_wei == int(MAINNET_DEFAULTS.max_fee_gwei * GWEI)
+        assert guard.budget_wei == int(MAINNET_DEFAULTS.budget_eth * ETH)
+        assert guard.max_txs == MAINNET_DEFAULTS.max_txs
+
+    def test_provider_testnet_set_is_exact(self):
+        from swarm_provenance_mcp.chain import provider
+
+        assert provider.TESTNET_CHAIN_IDS == frozenset({84532, 11155111, 31337, 1337})
+
+    def test_testnet_decision_follows_provider_list(self, monkeypatch):
+        # The provider list is the single source: a chain id added there must
+        # get testnet limits without any change to the spending limits.
+        from swarm_provenance_mcp.chain import provider
+
+        monkeypatch.setattr(
+            provider,
+            "TESTNET_CHAIN_IDS",
+            provider.TESTNET_CHAIN_IDS | {BASE_MAINNET},
+        )
+        guard = SpendGuard(BASE_MAINNET)
+        assert not guard.mainnet
+        assert guard.max_txs == TESTNET_DEFAULTS.max_txs
+
+    def test_spend_module_has_no_own_testnet_list(self):
+        from swarm_provenance_mcp.chain import spend
+
+        assert not hasattr(spend, "TESTNET_CHAIN_IDS")
+        assert not hasattr(spend, "is_testnet")
+
     def test_configured_values_override(self):
         guard = SpendGuard(BASE_MAINNET, max_fee_gwei=0.1, budget_eth=0.5, max_txs=3)
         assert guard.max_fee_wei == int(0.1 * GWEI)
@@ -401,15 +442,43 @@ class TestConfirmation:
         )
         client.anchor.assert_not_called()
 
-    async def test_owner_with_storage_ref_rejected(self, mainnet_server):
+    async def test_owner_with_storage_ref_is_quoted_with_both(self, mainnet_server):
+        server, client = mainnet_server
+        owner = "0x" + "ab" * 20
+        args = {"swarm_hash": H1, "owner": owner, "storage_ref": H2}
+        quote = await server.handle_anchor_hash(args)
+        text = quote.content[0].text
+        assert f'owner: "{owner}"' in text
+        assert f'storage_ref: "{H2}"' in text
+        client.anchor_for.assert_not_called()
+        await server.handle_anchor_hash(
+            {**args, "confirm": True, "quote_id": _quote_id(quote)}
+        )
+        client.anchor_for.assert_called_once_with(H1, owner, "swarm-provenance", H2)
+
+    async def test_owner_only_quote_does_not_cover_storage_ref(self, mainnet_server):
+        server, client = mainnet_server
+        owner = "0x" + "ab" * 20
+        quote = await server.handle_anchor_hash({"swarm_hash": H1, "owner": owner})
+        await server.handle_anchor_hash(
+            {
+                "swarm_hash": H1,
+                "owner": owner,
+                "storage_ref": H2,
+                "confirm": True,
+                "quote_id": _quote_id(quote),
+            }
+        )
+        client.anchor_for.assert_not_called()
+
+    async def test_refused_input_gets_no_quote(self, mainnet_server):
         server, client = mainnet_server
         result = await server.handle_anchor_hash(
-            {"swarm_hash": H1, "owner": "0x" + "ab" * 20, "storage_ref": H2}
+            {"swarm_hash": H1, "owner": WALLET, "storage_ref": H2}
         )
         assert result.isError
-        assert "storage_ref cannot be combined with owner" in result.content[0].text
         assert "quote_id" not in result.content[0].text
-        client.anchor_for.assert_not_called()
+        client.fee_quote.assert_not_called()
 
     async def test_hash_case_and_empty_storage_ref_normalised(self, mainnet_server):
         server, client = mainnet_server

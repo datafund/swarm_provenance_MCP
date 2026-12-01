@@ -3,14 +3,16 @@
 import asyncio
 import hashlib
 import hmac
+import importlib.resources
 import json
 import logging
+import math
 import re
 import secrets
 import time
 import traceback
-from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from decimal import Decimal, localcontext
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
@@ -30,10 +32,18 @@ from mcp.types import (
 )
 from requests.exceptions import RequestException
 
-from .config import WALLET_KEY_HINT, settings
-from .gateway_client import SwarmGatewayClient
-from .redact import mask_literal_urls, redact_urls, rpc_host
+from . import bmt
+from .config import WALLET_KEY_HINT, is_plain_http_remote, settings
+from .gateway_client import (
+    MAX_X402_VERSION,
+    GatewayAnswerUnreadable,
+    PaymentRequiredError,
+    SwarmGatewayClient,
+    check_content_type,
+)
+from .redact import mask_literal_urls, redact_urls, rpc_host, url_without_userinfo
 from .untrusted import (
+    MAX_EXCEPTION_CHARS,
     QUOTED_NOTE,
     defang_hint_lines,
     fence,
@@ -46,6 +56,45 @@ from .untrusted import (
 def _gw(value: Any, max_chars: int = 100) -> str:
     """A gateway or RPC field, flattened to one capped line for printing."""
     return one_line(value, max_chars)
+
+
+def _flag_text(value: Any) -> str:
+    """A gateway flag: True or False only for a real bool, else capped by _gw."""
+    if isinstance(value, bool):
+        return str(value)
+    return _gw(value, 20) or "N/A"
+
+
+# How a tool describes a gateway answer, or part of one, of the wrong type.
+# The value itself is never printed.
+_NOT_EXPECTED_FORMAT = "the gateway's answer is not in the expected format"
+
+
+def _gw_text(value: Any, max_chars: int = 100) -> str:
+    """A gateway text field for printing: only a str, through _gw; "" for
+    any other type, so a wrong-typed value is never shown as its repr."""
+    return _gw(value, max_chars) if isinstance(value, str) else ""
+
+
+def _is_text(value: Any) -> bool:
+    """Whether an optional gateway text field is printed: a non-empty str.
+
+    Blank text counts, as it did before #270: it is a valid value of an
+    Optional[str] field. Any other type is never printed."""
+    return isinstance(value, str) and bool(value)
+
+
+def _number_in(value: Any, low: float, high: float) -> Optional[Union[int, float]]:
+    """A gateway number, only when it is an int or float (not a bool) from
+    ``low`` to ``high``; otherwise None.
+
+    Compares without converting, so NaN (every comparison is false), the
+    infinities and ints too large for a float are rejected without raising
+    (math.isfinite raises OverflowError on such an int)."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if low <= value <= high:
+            return value
+    return None
 
 
 # Configure logging
@@ -61,6 +110,36 @@ CHAIN_AVAILABLE = False
 # Why writes are disabled although a wallet is configured (e.g. no contract
 # code at the configured address). Reported by the write tools.
 _chain_init_error: Optional[str] = None
+
+# How to fix the cause in _chain_init_error, for the write tools' errors.
+CONTRACT_FIX = (
+    "Fix CHAIN_CONTRACT or CHAIN_NAME, then restart the server. The "
+    "address is checked again before each write."
+)
+WALLET_KEY_INVALID_REASON = (
+    "PROVENANCE_WALLET_KEY is set but is not a valid private key "
+    "(expected 64 hexadecimal characters, with or without 0x)."
+)
+WALLET_KEY_INVALID_FIX = (
+    "Fix PROVENANCE_WALLET_KEY, or remove it for read-only mode, then "
+    "restart the server. Read-only chain tools work in the meantime."
+)
+_chain_init_fix: str = CONTRACT_FIX
+
+
+def _wallet_key_is_invalid(key: Optional[str]) -> bool:
+    """Whether a configured wallet key cannot be loaded. An unset or empty
+    key is not invalid: it means read-only mode."""
+    if not key:
+        return False
+    from .chain.exceptions import ChainConfigurationError
+    from .chain.wallet import ChainWallet
+
+    try:
+        ChainWallet(private_key=key)
+    except ChainConfigurationError:
+        return True
+    return False
 
 
 def _parse_rpc_fallbacks():
@@ -118,6 +197,37 @@ def _contract_error_reason(client, error) -> str:
     return f"{error} Chain: {chain}."
 
 
+def _rpc_urls() -> List[str]:
+    """Every configured and every in-use RPC URL."""
+    urls = [settings.chain_rpc_url] + (_parse_rpc_fallbacks() or [])
+    for client in (chain_client, _read_only_client, _unverified_write_client):
+        provider = getattr(client, "_provider", None)
+        if provider is None:
+            continue
+        urls.append(getattr(provider, "rpc_url", None))
+        others = getattr(provider, "_rpc_urls", None)
+        if isinstance(others, (list, tuple)):
+            urls.extend(others)
+    return [u for u in urls if isinstance(u, str) and u]
+
+
+def _mask_rpc_text(value: Any, urls: List[str], *, all_urls: bool = False) -> str:
+    """``str(value)`` with the RPC URLs in ``urls`` cut to scheme, host and port.
+
+    Literal URLs are masked first: one without a scheme matches no URL
+    pattern. With ``all_urls``, every URL is cut, not only those on an RPC
+    host (used for logs).
+    """
+    hosts = None if all_urls else {rpc_host(u) for u in urls} - {""}
+    return redact_urls(mask_literal_urls(value, urls), hosts)
+
+
+def _rpc_log_text(error) -> str:
+    """Chain error text for a log line: every configured and in-use RPC URL
+    masked, also one without a scheme, which no URL pattern matches."""
+    return _mask_rpc_text(error, _rpc_urls(), all_urls=True)
+
+
 def _verify_write_contract(client):
     """
     Start-up check that the configured address holds the DataProvenance
@@ -141,14 +251,14 @@ def _verify_write_contract(client):
         client.probe_contract(timeout=STARTUP_CONTRACT_CHECK_TIMEOUT)
     except ChainConfigurationError as e:
         reason = _contract_error_reason(client, e)
-        logger.error("Chain writes disabled: %s", redact_urls(reason))
+        logger.error("Chain writes disabled: %s", _rpc_log_text(reason))
         _unverified_write_client = client
         return None, reason
     except Exception as e:
         logger.warning(
             "Could not verify the contract at start-up (%s); it is checked "
             "again before the first transaction",
-            redact_urls(e),
+            _rpc_log_text(e),
         )
     return client, None
 
@@ -174,7 +284,7 @@ async def _recheck_write_contract() -> None:
         return
     except Exception as e:
         logger.warning(
-            "Contract re-check failed (%s); writes stay disabled", redact_urls(e)
+            "Contract re-check failed (%s); writes stay disabled", _rpc_log_text(e)
         )
         return
     logger.info("Contract found at %s; chain writes enabled", client.contract_address)
@@ -188,7 +298,13 @@ if settings.chain_enabled:
         from .chain import CHAIN_AVAILABLE as _chain_avail, ChainClient
 
         CHAIN_AVAILABLE = _chain_avail
-        if CHAIN_AVAILABLE:
+        if CHAIN_AVAILABLE and _wallet_key_is_invalid(settings.provenance_wallet_key):
+            # Not read-only mode: the operator asked for writes. Neither the
+            # key nor the loader's error text (which may quote it) is logged.
+            _chain_init_error = WALLET_KEY_INVALID_REASON
+            _chain_init_fix = WALLET_KEY_INVALID_FIX
+            logger.error("Chain writes disabled: %s", WALLET_KEY_INVALID_REASON)
+        elif CHAIN_AVAILABLE:
             chain_client = ChainClient(
                 chain=settings.chain_name,
                 rpc_url=settings.chain_rpc_url,
@@ -219,7 +335,7 @@ if settings.chain_enabled:
         if isinstance(e, ChainIdMismatchError):
             # The RPC is on another chain than CHAIN_NAME: refuse to start
             # rather than serve reads from, or sign for, the wrong network.
-            logger.error("Chain configuration refused: %s", redact_urls(e))
+            logger.error("Chain configuration refused: %s", _rpc_log_text(e))
             raise
         # chain_client stays None but CHAIN_AVAILABLE remains True —
         # read-only tools (verify_hash, get_provenance, etc.) work
@@ -231,15 +347,22 @@ if settings.chain_enabled:
                 settings.chain_name,
             )
         else:
-            logger.warning("Chain client init failed: %s", redact_urls(e))
+            logger.warning("Chain client init failed: %s", _rpc_log_text(e))
 
 
 def _load_skills_content() -> str:
-    """Load SKILLS.md from repository root for the provenance://skills resource."""
-    skills_path = Path(__file__).parent.parent / "SKILLS.md"
+    """Load SKILLS.md for the provenance://skills resource.
+
+    The file is package data, so it is present in a non-editable install and
+    in the Docker image, not only in a source checkout.
+    """
     try:
-        return skills_path.read_text(encoding="utf-8")
-    except FileNotFoundError:
+        return (
+            importlib.resources.files("swarm_provenance_mcp")
+            .joinpath("SKILLS.md")
+            .read_text(encoding="utf-8")
+        )
+    except (FileNotFoundError, OSError):
         return "Provenance skills guide not found. See MCP_INSTRUCTIONS for basic guidance."
 
 
@@ -307,15 +430,19 @@ MCP_INSTRUCTIONS = """
 Swarm Provenance MCP — decentralized storage with cryptographic provenance on the Swarm network.
 
 DISCLAIMER:
-This software is in beta and provided as-is, without warranties of any kind. On-chain provenance features use Base Sepolia (testnet) by default — testnet tokens have no monetary value and testnet state may be reset. Do not rely on testnet anchoring for production data integrity.
+This software is alpha and provided as-is, without warranties of any kind. On-chain provenance features use Base Sepolia (testnet) by default. Testnet tokens have no monetary value and testnet state may be reset. Do not rely on testnet anchoring for production data integrity.
 
 PAYMENT MODEL:
 This server uses the free tier by default (rate limit: 3 write requests/minute, reads unlimited). Paid x402 support is not yet integrated.
+For paid use, run a similar operation from start to end with the Swarm \
+Provenance CLI (swarm-prov-upload) or the TypeScript SDK \
+(@datafund/swarm-provenance) instead of this server. The 402 result gives \
+the full command, including --gateway-url.
 
 STAMP OWNERSHIP:
-- Free tier: purchase_stamp provides public stamps (accessMode: "shared"). Any gateway user can upload to them — utilization is unpredictable. Suitable for testing and small workloads.
-- Own wallet: stamps you purchase are exclusively yours (accessMode: "owned"). You control capacity and TTL. Use owned stamps for production workloads.
-- list_stamps shows both. Prefer owned stamps for important data; public stamps may fill up from other users' uploads.
+- purchase_stamp creates public stamps (accessMode: "shared"). Any gateway user can upload to them, so utilization is unpredictable. Suitable for testing and small workloads.
+- This server sends no wallet, so it can upload only to "shared" stamps and stamps without an access mode. The gateway refuses its uploads to "owned" stamps (registered to the wallet that paid for them) and "pool" stamps (gateway inventory).
+- list_stamps can also show "owned" and "pool" stamps and marks them "Not usable by this server". Do not pick them for upload_data. Upload only to a stamp it marks "Usable". For capacity that other users cannot fill, run your own Bee node or gateway.
 
 TYPICAL WORKFLOW:
 1. health_check — verify gateway is reachable
@@ -341,7 +468,7 @@ TOOL RELATIONSHIPS:
 - upload_data → returns reference hash → use with download_data
 - check_stamp_health gives detailed diagnostics; get_stamp_status gives raw stamp data
 - extend_stamp increases TTL via duration_hours (not capacity)
-- anchor_hash → optionally accepts storage_ref → use lookup_by_storage_ref to reverse-lookup
+- anchor_hash → optional storage_ref (with or without owner) → lookup_by_storage_ref
 - set_storage_ref → links storage ref to an already-anchored hash (set-once) → use lookup_by_storage_ref to verify
 
 ERRORS:
@@ -373,13 +500,29 @@ PROVENANCE RULES (critical):
 6. For the full provenance guide with examples and diagrams, read the provenance://skills resource.
 
 CHAIN WORKFLOW — store with on-chain provenance:
-health_check → purchase_stamp → check_stamp_health → upload_data → anchor_hash → verify_hash
+health_check → list_stamps (use a "Usable" stamp if there is one) → purchase_stamp
+(only if none is usable, after the user's approval) → check_stamp_health → upload_data
+→ anchor_hash (after the user's approval) → verify_hash
 
 CHAIN WORKFLOW — store with storage reference linking:
-health_check → purchase_stamp → upload_data → anchor_hash (with storage_ref = Swarm reference) → lookup_by_storage_ref
+health_check → list_stamps (use a "Usable" stamp if there is one) → purchase_stamp
+(only if none is usable, after the user's approval) → upload_data
+→ anchor_hash (after the user's approval) → lookup_by_storage_ref
+In anchor_hash, swarm_hash is the SHA-256 of the data and storage_ref is the
+Swarm reference from upload_data. The two must differ.
 
 CHAIN WORKFLOW — record a transformation:
-upload_data (transformed data) → record_transform (original, new, description) → upload_data (to Swarm) → set_storage_ref (link Swarm ref to new hash) → get_provenance_chain
+upload_data (transformed data) → record_transform (original, new, description;
+after the user's approval) → upload_data (to Swarm) → set_storage_ref (link Swarm ref
+to new hash; after the user's approval) → get_provenance_chain
+set_storage_ref applies only when new is the SHA-256 of the transformed data. When
+new is the Swarm reference itself, skip it: a storage ref must differ from its hash.
+
+SPENDING: get the user's approval before purchase_stamp, extend_stamp and each
+gas-spending call (anchor_hash, record_transform, record_merge_transform,
+set_storage_ref). On mainnet, or with CHAIN_REQUIRE_CONFIRM=true, a gas-spending
+call first sends nothing and returns a quote with a quote_id: show it to the user,
+then call again with the same arguments plus confirm: true and that quote_id.
 
 COMPANION SERVERS:
 - swarm_connect gateway (required) — the FastAPI gateway this server talks to, handles Bee node communication
@@ -389,9 +532,77 @@ The health_check tool reports gateway connectivity and connection status.
 # Values accepted for upload_data's sign argument (the schema's enum).
 UPLOAD_SIGN_METHODS = frozenset({"notary"})
 
+# What a signed upload does and what the tool confirms. The upload result and
+# the sign description share these words (#282).
+NOTARY_SIGNS_TEXT = (
+    "The gateway signs the document on upload and refuses the upload if it "
+    "cannot sign."
+)
+NOTARY_NOT_CONFIRMED_TEXT = (
+    "Not confirmed by this tool: the gateway's answer has no signature "
+    "details. To check, read the signatures entry of the stored document "
+    "(download_data returns it) and compare its signer with the address that "
+    "get_notary_info returns."
+)
+
 # Validation patterns
 STAMP_ID_PATTERN = re.compile(r"^[a-fA-F0-9]{64}$")
 REFERENCE_HASH_PATTERN = re.compile(r"^[a-fA-F0-9]{64}$")
+# A Swarm reference to download: 64 hex characters, or 128 for an encrypted
+# reference (reference plus decryption key). Chain tools take bytes32, so they
+# keep REFERENCE_HASH_PATTERN.
+SWARM_REFERENCE_SCHEMA_PATTERN = "^([a-fA-F0-9]{64}|[a-fA-F0-9]{128})$"
+SWARM_REFERENCE_PATTERN = re.compile(SWARM_REFERENCE_SCHEMA_PATTERN)
+ADDRESS_PATTERN = re.compile(r"0x[a-fA-F0-9]{40}")
+
+# Latest Unix timestamp printed as a date (9999-12-31 23:59:59 UTC).
+MAX_PRINTED_TIMESTAMP = 253402300799
+
+
+def validate_address_argument(value: Any, name: str) -> str:
+    """Validate an Ethereum address tool argument (0x plus 40 hex digits)."""
+    if not isinstance(value, str) or not ADDRESS_PATTERN.fullmatch(value):
+        raise ValueError(f"{name} must be 0x followed by 40 hexadecimal characters")
+    return value
+
+
+def _is_address(value: Any) -> bool:
+    """Whether a chain-supplied value is a well-formed address string."""
+    return isinstance(value, str) and ADDRESS_PATTERN.fullmatch(value) is not None
+
+
+def _chain_address(value: Any) -> str:
+    """A chain-supplied address for printing: as is when well formed,
+    otherwise flattened to one capped line."""
+    return value if _is_address(value) else _gw(value, 64)
+
+
+def _owner_matches(record_owner: Any, expected: Any) -> bool:
+    """Whether two addresses are the same, ignoring case. A value that is
+    not a well-formed address never matches."""
+    return (
+        _is_address(record_owner)
+        and _is_address(expected)
+        and record_owner.lower() == expected.lower()
+    )
+
+
+def _format_chain_timestamp(value: Any) -> str:
+    """A chain-supplied Unix timestamp as a UTC date, or "unknown" when it is
+    not a positive integer in the printable range."""
+    from datetime import datetime, timezone
+
+    if (
+        not isinstance(value, int)
+        or isinstance(value, bool)
+        or not 0 < value <= MAX_PRINTED_TIMESTAMP
+    ):
+        return "unknown"
+    try:
+        dt = datetime.fromtimestamp(value, tz=timezone.utc)
+    except (ValueError, OSError, OverflowError):
+        return "unknown"
+    return dt.strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
 def validate_and_clean_stamp_id(stamp_id: str) -> str:
@@ -414,12 +625,30 @@ def validate_and_clean_stamp_id(stamp_id: str) -> str:
         stamp_id = stamp_id[2:]
 
     # Validate format
-    if not STAMP_ID_PATTERN.match(stamp_id):
+    # fullmatch: "$" also matches before a final newline.
+    if not STAMP_ID_PATTERN.fullmatch(stamp_id):
         raise ValueError(
             f"Invalid stamp ID format. Expected 64-character hexadecimal string (without 0x prefix), got: {stamp_id}"
         )
 
     return stamp_id
+
+
+def _is_gateway_batch_id(value: Any) -> bool:
+    """Whether a gateway batch ID is a string that validate_and_clean_stamp_id
+    accepts: exactly 64 hexadecimal characters, with or without 0x."""
+    return _clean_gateway_batch_id(value) is not None
+
+
+def _clean_gateway_batch_id(value: Any) -> Optional[str]:
+    """A gateway batch ID as 64 hexadecimal characters without 0x, or None
+    when it is not one. Every reader of a gateway batchID uses this."""
+    if not isinstance(value, str):
+        return None
+    try:
+        return validate_and_clean_stamp_id(value)
+    except ValueError:
+        return None
 
 
 def validate_and_clean_reference_hash(reference: str) -> str:
@@ -442,11 +671,32 @@ def validate_and_clean_reference_hash(reference: str) -> str:
         reference = reference[2:]
 
     # Validate format
-    if not REFERENCE_HASH_PATTERN.match(reference):
+    if not REFERENCE_HASH_PATTERN.fullmatch(reference):
         raise ValueError(
             f"Invalid reference hash format. Expected 64-character hexadecimal string (without 0x prefix), got: {reference}"
         )
 
+    return reference
+
+
+def validate_and_clean_swarm_reference(reference: str) -> str:
+    """Validate a Swarm reference for download_data, removing a 0x prefix.
+
+    Accepts 64 hex characters, or 128 for an encrypted reference.
+
+    Raises:
+        ValueError: If the reference format is invalid
+    """
+    if not reference or not isinstance(reference, str):
+        raise ValueError("Reference cannot be empty")
+    if reference.startswith(("0x", "0X")):
+        reference = reference[2:]
+    if not SWARM_REFERENCE_PATTERN.fullmatch(reference):
+        raise ValueError(
+            "Invalid Swarm reference format. Expected 64 or 128 hexadecimal "
+            "characters (128 for an encrypted reference), without 0x prefix; "
+            f"got {len(reference)} characters"
+        )
     return reference
 
 
@@ -590,10 +840,19 @@ def _format_hints(next_tool: str, related: List[str]) -> str:
 
 def _writes_disabled_text() -> str:
     """Why write tools are disabled although a wallet is configured."""
+    return f"Chain writes are disabled: {_chain_init_error}\n{_chain_init_fix}"
+
+
+def _writes_disabled_recommendation() -> str:
+    """health_check recommendation for disabled writes."""
+    if _chain_init_fix == WALLET_KEY_INVALID_FIX:
+        return (
+            "Chain writes disabled: PROVENANCE_WALLET_KEY is not a valid "
+            "private key. Fix it, or remove it for read-only mode"
+        )
     return (
-        f"Chain writes are disabled: {_chain_init_error}\n"
-        "Fix CHAIN_CONTRACT or CHAIN_NAME, then restart the server. The "
-        "address is checked again before each write."
+        "Chain writes disabled: no DataProvenance contract at the "
+        "configured address — fix CHAIN_CONTRACT or CHAIN_NAME"
     )
 
 
@@ -619,6 +878,35 @@ def _format_error(
     return lines
 
 
+def _exc_text(e: Any) -> str:
+    """Exception text for a tool result: RPC URLs masked, one line, capped.
+
+    Chain and RPC errors can carry a long body from the endpoint. URLs are
+    masked before the cap, so a cut cannot leave part of a key that the
+    later redaction of the whole result no longer recognizes.
+    """
+    return one_line(_mask_rpc_text(e, _rpc_urls()), MAX_EXCEPTION_CHARS)
+
+
+def _exc_tx_hash(e: Any) -> str:
+    """The transaction hash a chain exception carries, one line and capped.
+
+    It can come from the RPC's answer to ``send_raw_transaction``. A real
+    hash is 66 characters.
+    """
+    return one_line(getattr(e, "tx_hash", None) or "", 80)
+
+
+def _exc_tx_line(e: Any) -> str:
+    """A "Tx Hash:" line for a chain exception that carries one, else "".
+
+    ChainTransactionError appends the hash to its text, but the cap in
+    ``_exc_text`` can cut it off, so it is printed on its own line.
+    """
+    tx = _exc_tx_hash(e)
+    return f"\n   Tx Hash: {tx}" if tx else ""
+
+
 def _may_be_pending(e: Exception) -> bool:
     """Whether a failed write may still land: it was broadcast and then the
     endpoint dropped out or the receipt wait timed out."""
@@ -640,10 +928,10 @@ def _pending_tx_result(e: Exception, check_tool: str) -> CallToolResult:
     """Report a broadcast write with an unknown outcome as possibly pending."""
     msg = (
         "Transaction outcome unknown: it was sent, but the RPC failed or the "
-        f"receipt did not arrive in time ({e}).\n"
+        f"receipt did not arrive in time ({_exc_text(e)}).\n"
     )
     if getattr(e, "tx_hash", None):
-        msg += f"   Tx Hash: {e.tx_hash}\n"
+        msg += f"   Tx Hash: {_exc_tx_hash(e)}\n"
     msg += (
         "\nIt may be pending or already mined. Do not send it again: check "
         f"with {check_tool} first, and retry only if the change is not there."
@@ -676,7 +964,7 @@ def _restrict_failure_text(e: Exception, transform_tx: str, original: str) -> st
         "Do not re-run record_transform: only the status change "
     )
     if _may_be_pending(e):
-        tx = getattr(e, "tx_hash", None) or "unknown"
+        tx = _exc_tx_hash(e) or "unknown"
         return (
             "\n\n   ⚠️  Restricting the original was sent, outcome unknown: it "
             f"may still be pending (tx {tx}).\n" + recorded + "is unconfirmed.\n"
@@ -686,7 +974,9 @@ def _restrict_failure_text(e: Exception, transform_tx: str, original: str) -> st
             + "\nretryable: false"
         )
     return (
-        f"\n\n   ⚠️  Transform succeeded but failed to restrict original: {e}\n"
+        f"\n\n   ⚠️  Transform succeeded but failed to restrict original: {_exc_text(e)}"
+        + _exc_tx_line(e)
+        + "\n"
         + recorded
         + "failed.\n"
         + restrict_call
@@ -698,7 +988,8 @@ def _is_retryable_error(e: Exception) -> bool:
     """Determine if an exception represents a transient, retryable error."""
     from requests.exceptions import ConnectionError as ReqConnectionError, Timeout
 
-    if isinstance(e, (ReqConnectionError, Timeout)):
+    if isinstance(e, (ReqConnectionError, Timeout, GatewayAnswerUnreadable)):
+        # An unreadable answer may be a one-off: reading again can work.
         return True
     if (
         isinstance(e, RequestException)
@@ -735,18 +1026,37 @@ def _is_ambiguous_write_error(e: Exception) -> bool:
     A read timeout or a proxy 502/504 means the request reached the gateway,
     which may have finished it (bought or topped up a batch) after the client
     stopped waiting. A connect failure means it never arrived, so it is not
-    ambiguous.
+    ambiguous. An error raised before the request is sent (for example
+    requests refusing to serialise the body, a plain InvalidJSONError with
+    no response) is not ambiguous either.
     """
     from requests.exceptions import (
         ChunkedEncodingError,
         ConnectTimeout,
+        ContentDecodingError,
         JSONDecodeError,
         ReadTimeout,
     )
     from requests.exceptions import ConnectionError as ReqConnectionError
 
-    if isinstance(e, (ReadTimeout, ChunkedEncodingError, JSONDecodeError)):
-        # JSONDecodeError: a 2xx whose body could not be parsed — it succeeded.
+    response = getattr(e, "response", None)
+    status = getattr(response, "status_code", None)
+    if isinstance(
+        e,
+        (
+            GatewayAnswerUnreadable,
+            JSONDecodeError,
+            ContentDecodingError,
+            ChunkedEncodingError,
+        ),
+    ):
+        # The answer arrived but its body could not be read or parsed. The
+        # gateway client raises GatewayAnswerUnreadable for every such cause;
+        # the requests classes it wraps are listed for callers that bypass
+        # it. Ambiguous unless the status is known and is an error status.
+        # Below 400 (2xx, or a final 3xx): the gateway did not refuse it.
+        return not isinstance(status, int) or status < 400
+    if isinstance(e, ReadTimeout):
         return True
     if isinstance(e, ReqConnectionError) and not isinstance(e, ConnectTimeout):
         # Dropped after sending ("Connection aborted", RemoteDisconnected), or
@@ -758,13 +1068,25 @@ def _is_ambiguous_write_error(e: Exception) -> bool:
             marker in text
             for marker in ("Connection aborted", "RemoteDisconnected", "Read timed out")
         )
-    response = getattr(e, "response", None)
+    if response is None:
+        return False
+    # Any error that carries a 2xx answer came after the write succeeded.
     # 500 too: the gateway returns it for errors raised after the purchase call.
-    return response is not None and response.status_code in (500, 502, 504)
+    return isinstance(status, int) and (
+        200 <= status < 300 or status in (500, 502, 504)
+    )
+
+
+def _as_sentence(reason: Any) -> str:
+    """A reason (an exception or text) as one sentence: capital first
+    letter, final period."""
+    text = one_line(str(reason), MAX_EXCEPTION_CHARS).strip() or "No details"
+    text = text[0].upper() + text[1:]
+    return text if text.endswith((".", "!", "?")) else text + "."
 
 
 def _ambiguous_write_result(
-    action: str, e: Exception, check_tool: str, how_to_check: str = ""
+    action: str, e: Union[Exception, str], check_tool: str, how_to_check: str = ""
 ) -> CallToolResult:
     """Tell the agent not to repeat a write whose outcome is unknown.
 
@@ -772,7 +1094,7 @@ def _ambiguous_write_result(
     does not apply to it; a blind retry buys (or extends) a second time.
     """
     msg = (
-        f"{action} outcome unknown: {e}\n\n"
+        f"{action} outcome unknown. {_as_sentence(e)}\n\n"
         "The request reached the gateway but no usable answer came back, so "
         "it may have completed. Do not repeat it yet: call "
         f"{check_tool} first and only retry if the change is not there."
@@ -800,11 +1122,13 @@ def _stamp_baseline(stamp_id: str) -> str:
         return ""
     if not isinstance(details, dict):
         return ""
+    # Only values that pass a check: a part that fails is left out.
     parts = []
-    if details.get("expectedExpiration"):
+    if _is_text(details.get("expectedExpiration")):
         parts.append(f"expiry {_gw(details['expectedExpiration'])}")
-    if details.get("batchTTL") is not None:
-        parts.append(f"TTL {_gw(details['batchTTL'])}s")
+    ttl = details.get("batchTTL")
+    if _is_plain_int(ttl) or _number_in(ttl, 0, MAX_TTL_SECONDS) is not None:
+        parts.append(f"TTL {_gw(ttl)}s")
     return ", ".join(parts)
 
 
@@ -849,6 +1173,339 @@ def _label(label: Any) -> str:
     return quote(flatten(label, MAX_GATEWAY_STRING_CHARS))
 
 
+# accessMode values of stamps this server can write to. It sends no wallet,
+# so only shared stamps qualify, plus stamps without an access mode (gateways
+# that do not report one). "pool" is gateway inventory and "owned" belongs to
+# the wallet that paid for it: the gateway refuses both.
+_WRITABLE_ACCESS_MODES = ("shared", None)
+
+
+# unusableReason values (gateway) after which waiting does not help.
+# "unreadable": the gateway could not parse the batch's TTL or depth.
+_SPENT_REASONS = ("expired", "expiring_soon", "full", "invalid_depth", "unreadable")
+# A "not_found" batch bought through the gateway less than this many seconds
+# ago (its secondsSincePurchase) may not have reached the node yet: wait for
+# it. Older, or of unknown age, it will not appear.
+NOT_FOUND_GRACE_SECONDS = 180
+# How list_stamps and health_check name a lasting unusableReason. Only these known values
+# are printed; the gateway's text is never echoed.
+_SPENT_REASON_TEXT = {
+    "expired": "expired",
+    "expiring_soon": "about to expire",
+    "full": "full",
+    "invalid_depth": "invalid depth",
+    "unreadable": "unreadable on the node",
+    "not_found": "not found on the node",
+}
+# Every lasting reason in one phrase, for the list_stamps description and
+# the health_check recommendation.
+_SPENT_REASONS_PHRASE = (
+    ", ".join(list(_SPENT_REASON_TEXT.values())[:-1])
+    + ", or "
+    + list(_SPENT_REASON_TEXT.values())[-1]
+)
+
+
+def _recently_purchased(stamp: Dict[str, Any]) -> bool:
+    """Whether a not_found stamp may still appear: the gateway reports it as
+    bought less than NOT_FOUND_GRACE_SECONDS ago, or its secondsSincePurchase
+    is not an int, so its age is unknown and buying another could duplicate
+    it. Null means it was not bought through this gateway: not recent."""
+    age = stamp.get("secondsSincePurchase")
+    if age is None:
+        return False
+    if not _is_plain_int(age):
+        # Not an int (the model type): the age is unknown.
+        return True
+    # Any int, as before #270 (the model sets no bounds).
+    return 0 <= age < NOT_FOUND_GRACE_SECONDS
+
+
+def _stamp_list(answer: Any) -> Optional[Tuple[List[Dict[str, Any]], int]]:
+    """The stamp objects in a list_stamps answer and the number of entries
+    that are not objects, or None when the answer is malformed: not an
+    object, a stamps value that is not a list, or a non-empty list without
+    one object."""
+    stamps = answer.get("stamps") if isinstance(answer, dict) else None
+    if not isinstance(stamps, list):
+        return None
+    objects = [s for s in stamps if isinstance(s, dict)]
+    if stamps and not objects:
+        return None
+    return objects, len(stamps) - len(objects)
+
+
+# A stamp list the server cannot read, whole or in part. Neither leads to
+# purchase_stamp: an entry it cannot read may be a usable or pending stamp.
+_STAMP_LIST_UNKNOWN = (
+    "The stamp list is unknown: the gateway's answer is not in the expected format."
+)
+_REPEAT_TO_OPERATOR = (
+    "If the same answer repeats, stop and report it to the gateway operator."
+)
+
+
+def _entries(count: int) -> str:
+    return f"{count} entr{'ies' if count != 1 else 'y'}"
+
+
+def _no_id_text(count: int) -> str:
+    """Stamps reported usable or pending whose batch ID cannot be read."""
+    if count == 1:
+        return (
+            "1 stamp is reported usable or pending, but its batch ID is not in "
+            "the expected format"
+        )
+    return (
+        f"{count} stamps are reported usable or pending, but their batch IDs "
+        "are not in the expected format"
+    )
+
+
+def _stamp_list_incomplete(entries: int, no_id: int) -> str:
+    """No writable or pending stamp to use, and the list has ``entries``
+    that are not objects and ``no_id`` usable or pending stamps without a
+    valid batch ID. Each kind is named only when present."""
+    parts = []
+    if entries:
+        verb = "are" if entries != 1 else "is"
+        parts.append(
+            f"{_entries(entries)} {verb} not in the expected format, so this "
+            "server cannot tell whether a usable stamp exists"
+        )
+    if no_id:
+        parts.append(
+            f"{_no_id_text(no_id)}, so this server cannot name "
+            f"{'them' if no_id != 1 else 'it'}"
+        )
+    return f"The stamp list is incomplete: {'; '.join(parts)}."
+
+
+def _unreadable_entries_note(entries: int, no_id: int) -> str:
+    """A usable or pending stamp was found; name what could not be read."""
+    parts = []
+    if entries:
+        verb = "are" if entries != 1 else "is"
+        parts.append(
+            f"{_entries(entries)} in the stamp list {verb} not in the expected format"
+        )
+    if no_id:
+        parts.append(_no_id_text(no_id))
+    return "; ".join(parts)
+
+
+def _is_plain_int(value: Any) -> bool:
+    """An int that is not a bool: the type the gateway models give counts,
+    depths, TTLs and ages, with no bounds. Such a value is printed as the
+    code before #270 printed it, even when it fails a range check."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _plain_int(value: Any, low: int, high: int) -> Optional[int]:
+    """A gateway count, only as a plain int (not a bool or a float) from
+    ``low`` to ``high``; otherwise None."""
+    if isinstance(value, int) and not isinstance(value, bool) and low <= value <= high:
+        return value
+    return None
+
+
+def _stamp_readiness(stamp: Any) -> Optional[str]:
+    """Whether this server can upload to one stamp from a list_stamps answer.
+
+    ``writable``: usable, with an access mode this server can write to.
+    ``pending``: writable, not usable yet, for no lasting reason (it may
+    still be propagating). ``spent``: writable, but the gateway reports a
+    reason that waiting does not fix. ``pool``, ``owned`` or ``other``: an
+    access mode the gateway refuses for this server, usable or not.
+    None for an entry that is not an object."""
+    if not isinstance(stamp, dict):
+        return None
+    mode = stamp.get("accessMode")
+    writable = mode is None or (
+        isinstance(mode, str) and mode in _WRITABLE_ACCESS_MODES
+    )
+    if not writable:
+        return mode if mode in ("pool", "owned") else "other"
+    if stamp.get("usable") is True:
+        return "writable"
+    reason = stamp.get("unusableReason")
+    if isinstance(reason, str) and (
+        reason in _SPENT_REASONS
+        or (reason == "not_found" and not _recently_purchased(stamp))
+    ):
+        return "spent"
+    # Not usable yet, for no lasting reason: it may still be propagating,
+    # so wait for it rather than buy another.
+    return "pending"
+
+
+def _writable_stamp_counts(stamps: List[Any]) -> Dict[str, Any]:
+    """Usable stamps in a list_stamps answer, split by whether this server can
+    write to them, plus ``pending`` (writable stamps not usable yet, which may
+    still be propagating; ``pending_ids`` holds their valid batch IDs) and
+    ``blocked`` (every stamp this server cannot use, by kind; ``spent`` is a
+    writable stamp the gateway reports as expired, full or about to expire).
+    Entries that are not objects are not counted. Each stamp is classified
+    by _stamp_readiness. A writable or pending stamp without a valid batch ID
+    cannot be used (an upload needs the ID): it counts as ``unreadable``.
+    ``pending_ids`` and ``other_ids`` (stamps with an access mode the gateway
+    does not document) hold valid batch IDs, each once in first-seen order,
+    with a 0x prefix removed, so a 0x variant counts as the same ID.
+    ``other_unnamed`` counts the undocumented-mode stamps without a valid
+    batch ID."""
+    counts: Dict[str, Any] = {
+        "writable": 0, "pending": 0, "unreadable": 0, "pool": 0, "owned": 0,
+        "other": 0,
+    }
+    counts["pending_ids"] = []
+    counts["other_ids"] = []
+    counts["other_unnamed"] = 0
+    # Every stamp this server cannot use, usable or not, by kind.
+    blocked = {"pool": 0, "owned": 0, "other": 0, "spent": 0}
+    counts["blocked"] = blocked
+    for stamp in stamps:
+        kind = _stamp_readiness(stamp)
+        if kind is None:
+            continue
+        if kind in ("pool", "owned", "other"):
+            blocked[kind] += 1
+            if kind == "other":
+                # Each valid ID once, in first-seen order.
+                other_id = _clean_gateway_batch_id(stamp.get("batchID"))
+                if other_id is None:
+                    counts["other_unnamed"] += 1
+                elif other_id not in counts["other_ids"]:
+                    counts["other_ids"].append(other_id)
+            if stamp.get("usable") is True:
+                counts[kind] += 1
+        elif kind == "spent":
+            blocked["spent"] += 1
+        elif _clean_gateway_batch_id(stamp.get("batchID")) is None:
+            counts["unreadable"] += 1
+        elif kind == "pending":
+            counts["pending"] += 1
+            pending_id = _clean_gateway_batch_id(stamp["batchID"])
+            if pending_id not in counts["pending_ids"]:
+                counts["pending_ids"].append(pending_id)
+        else:
+            counts["writable"] += 1
+    return counts
+
+
+def _batch_ids_list(batch_ids: Sequence[str]) -> str:
+    """'batch ID(s): ...' for valid batch IDs, at most MAX_PENDING_IDS_SHOWN
+    of them, then 'and N more' for the named IDs not shown."""
+    shown = ", ".join(batch_ids[:MAX_PENDING_IDS_SHOWN])
+    more = len(batch_ids) - MAX_PENDING_IDS_SHOWN
+    return f"batch ID{'s' if len(batch_ids) != 1 else ''}: {shown}" + (
+        f", and {more} more" if more > 0 else ""
+    )
+
+
+def _batch_ids_text(batch_ids: Sequence[str]) -> str:
+    """' (batch ID: ...)' for valid batch IDs; '' when there are none."""
+    return f" ({_batch_ids_list(batch_ids)})" if batch_ids else ""
+
+
+def _no_writable_stamp_text(
+    blocked: Dict[str, int],
+    other_ids: Sequence[str] = (),
+    *,
+    other_unnamed: int,
+) -> str:
+    """The recommendation health_check and list_stamps give when no stamp is
+    writable, naming only the kinds of stamps actually listed. ``other_ids``
+    and ``other_unnamed`` come from _writable_stamp_counts."""
+    parts = []
+    pool, owned, other = blocked["pool"], blocked["owned"], blocked["other"]
+    if pool:
+        parts.append(
+            f"{pool} pool stamp{'s are' if pool != 1 else ' is'} gateway inventory"
+        )
+    if owned:
+        parts.append(
+            f"{owned} owned stamp{'s belong' if owned != 1 else ' belongs'} to the "
+            f"wallet that paid for {'them' if owned != 1 else 'it'}"
+        )
+    spent = blocked["spent"]
+    if spent:
+        parts.append(
+            f"{spent} stamp{'s' if spent != 1 else ''} cannot become usable "
+            f"({_SPENT_REASONS_PHRASE})"
+        )
+    detail = f": {'; '.join(parts)}." if parts else "."
+    if other:
+        # An access mode outside the documented set: the stamp may be one
+        # this server can use, so a purchase could duplicate it.
+        # other_ids: their valid batch IDs, named so that the agent can
+        # check them. Without one, the agent cannot check them either.
+        one = other == 1
+        stamps = (
+            "1 stamp has an access mode" if one
+            else f"{other} stamps have access modes"
+        )
+        if other_ids:
+            # Name the valid IDs; say how many of the stamps cannot be named.
+            unnamed = other_unnamed
+            ids = _batch_ids_list(other_ids)
+            if unnamed:
+                ids += (
+                    f"; {unnamed} of them {'have' if unnamed != 1 else 'has'} a batch "
+                    "ID that is not in the expected format"
+                )
+            if one:
+                target = "it"
+            elif unnamed:
+                target = (
+                    "the named stamp" if len(other_ids) == 1 else "the named stamps"
+                )
+            else:
+                target = "them"
+            check = (
+                f"{stamps} the gateway does not document ({ids}), so check "
+                f"{target} with check_stamp_health before you buy another stamp"
+            )
+        else:
+            check = (
+                f"{stamps} the gateway does not document, and "
+                f"{'its batch ID is' if one else 'their batch IDs are'} not in the "
+                "expected format, so this server cannot check "
+                f"{'it' if one else 'them'}. Do not buy another stamp yet. "
+                f"{_REPEAT_TO_OPERATOR}"
+            )
+        return f"No stamp this server can write to{detail} {check}"
+    return f"No stamp this server can write to{detail} Purchase a stamp with purchase_stamp"
+
+
+def _no_writable_stamp_next(
+    blocked: Dict[str, int], other_ids: Sequence[str], from_tool: str
+) -> str:
+    """The _next that matches _no_writable_stamp_text. Stamps with an
+    undocumented access mode and no valid batch ID cannot be checked: the
+    list goes back to the other stamp tool, as an unknown list does."""
+    if not blocked["other"]:
+        return "purchase_stamp"
+    if other_ids:
+        return "check_stamp_health"
+    return "health_check" if from_tool == "list_stamps" else "list_stamps"
+
+
+# Batch IDs listed in the pending-stamp recommendation, at most.
+MAX_PENDING_IDS_SHOWN = 3
+
+
+def _pending_stamp_text(count: int, batch_ids: List[str]) -> str:
+    """health_check recommendation for writable stamps that are not usable
+    yet. Pairs with _next: check_stamp_health."""
+    ids = _batch_ids_text(batch_ids)
+    return (
+        f"{count} stamp{'s' if count != 1 else ''} this server can write to "
+        f"{'are' if count != 1 else 'is'} not usable yet, probably still "
+        f"propagating{ids}. Poll check_stamp_health every 10 to 15 seconds: a "
+        "new stamp takes up to 2 minutes. Do not buy another while it propagates"
+    )
+
+
 def _new_batch_hint(label: Optional[str], depth: Optional[int]) -> str:
     """How to spot, in list_stamps output, a batch the unanswered purchase made.
 
@@ -887,12 +1544,264 @@ def _gateway_error_text(message: str, e: Exception) -> str:
     return message
 
 
+# Decimals of the x402 assets this server can name, keyed by (network,
+# lower-case asset address). These are the USDC contracts the gateway offers
+# (Base mainnet and Base Sepolia), under x402 v1 and v2 network names. Any
+# other asset is shown in atomic units only: its decimals are not guessed.
+_KNOWN_X402_ASSETS: Dict[Tuple[str, str], Tuple[str, int]] = {}
+for _net in ("base", "eip155:8453"):
+    _KNOWN_X402_ASSETS[(_net, "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913")] = (
+        "USDC",
+        6,
+    )
+for _net in ("base-sepolia", "eip155:84532"):
+    _KNOWN_X402_ASSETS[(_net, "0x036cbd53842c5426634e7929541ec2318f3dcf7e")] = (
+        "USDC",
+        6,
+    )
+
+# Longest x402 amount shown, in digits.
+_MAX_AMOUNT_DIGITS = 40
+# Payment options listed in a Payment Required message, at most.
+_MAX_PAYMENT_OPTIONS = 5
+
+
+def _format_x402_amount(amount: Any, network: Any, asset: Any) -> str:
+    """An x402 amount (atomic units of the asset) for display.
+
+    Converted to a decimal value only for an asset in _KNOWN_X402_ASSETS.
+    Anything that is not a plain ASCII digit string is shown as given.
+    """
+    if not isinstance(amount, (str, int)) or isinstance(amount, bool):
+        return _gw(amount, 80) or "not given"
+    try:
+        raw = str(amount).strip()
+    except ValueError:  # an int too large to convert to text
+        return "a number too long to show"
+    # isascii(): str.isdigit() accepts characters such as "²" that int()
+    # and Decimal() reject.
+    if not (raw.isascii() and raw.isdigit()):
+        return _gw(raw, 80)
+    digits = raw.lstrip("0") or "0"
+    if len(digits) > _MAX_AMOUNT_DIGITS:
+        return (
+            f"{_gw(digits, _MAX_AMOUNT_DIGITS)} atomic units "
+            f"(a {len(digits)}-digit number, cut short)"
+        )
+    known = _KNOWN_X402_ASSETS.get((str(network).lower(), str(asset).lower()))
+    if known is None:
+        return f"{digits} atomic units of the asset (decimals unknown)"
+    symbol, decimals = known
+    with localcontext() as ctx:
+        ctx.prec = _MAX_AMOUNT_DIGITS + 10  # exact for every amount shown
+        value = Decimal(digits).scaleb(-decimals).normalize()
+    return f"{digits} atomic units ({value:f} {symbol})"
+
+
+def _offered_x402_versions(payment_info: Dict[str, Any]) -> str:
+    """The x402 versions the gateway offers, as a line, or "" for v1 only.
+
+    Today's gateway offers only v1, and its 402 says nothing about versions:
+    the line appears only when another version is offered. Only plausible
+    integers are used, so no gateway text reaches the line.
+    """
+    raw = payment_info.get("x402_versions")
+    versions = sorted(
+        {
+            v
+            for v in (raw if isinstance(raw, list) else [])
+            if isinstance(v, int)
+            and not isinstance(v, bool)
+            and 1 <= v <= MAX_X402_VERSION
+        }
+    )
+    if not versions or versions == [1]:
+        return ""
+    names = [f"v{v}" for v in versions]
+    if len(names) == 1:
+        return f"   x402 version offered: {names[0]}\n"
+    listed = ", ".join(names[:-1]) + f" and {names[-1]}"
+    return f"   x402 versions offered: {listed}\n"
+
+
+def _format_payment_options(
+    accepts: List[Dict[str, Any]], version: Any = None, versions_line: str = ""
+) -> str:
+    """The ``accepts`` entries of an x402 payment request, for display.
+
+    ``version`` is the x402 version of these entries. v2 names the price
+    ``amount``; v1 names it ``maxAmountRequired`` (D8 may add ``amount``).
+    """
+    msg = "\n📋 Payment details (from the gateway's x402 payment request):\n"
+    msg += versions_line
+    for i, option in enumerate(accepts[:_MAX_PAYMENT_OPTIONS]):
+        if len(accepts) > 1:
+            msg += f"   Option {i + 1}:\n"
+        network = option.get("network")
+        asset = option.get("asset")
+        if version == 2 and option.get("amount") is not None:
+            amount = option.get("amount")
+        else:
+            amount = option.get("maxAmountRequired", option.get("amount"))
+        pay_to = _gw(option.get("payTo"), 100) or "not given"
+        msg += f"   Amount: {_format_x402_amount(amount, network, asset)}\n"
+        msg += f"   Asset: {_gw(asset, 100) or 'not given'}\n"
+        msg += f"   Network: {_gw(network, 60) or 'not given'}\n"
+        msg += f"   Recipient (payTo): {pay_to}\n"
+        if option.get("scheme"):
+            msg += f"   Scheme: {_gw(option.get('scheme'), 40)}\n"
+        if option.get("description"):
+            msg += f"   Description: {_gw(option.get('description'), 200)}\n"
+    if len(accepts) > _MAX_PAYMENT_OPTIONS:
+        extra = len(accepts) - _MAX_PAYMENT_OPTIONS
+        msg += f"   ... and {extra} more options not shown\n"
+    return msg
+
+
+def _format_free_tier(free_tier: Any) -> str:
+    """The gateway's ``freeTier`` block of a 402, if it says one is available."""
+    if not isinstance(free_tier, dict) or not free_tier.get("available"):
+        return ""
+    msg = "\n🆓 The gateway reports that it offers a free tier"
+    remaining = free_tier.get("requestsRemaining")
+    limit = free_tier.get("requestsLimit")
+    window = free_tier.get("windowSeconds")
+    if remaining is not None and limit is not None:
+        msg += f": {_gw(remaining, 20)} of {_gw(limit, 20)} requests left"
+        if window is not None:
+            msg += f" in a {_gw(window, 20)}-second window"
+    return msg + ".\n"
+
+
+def _free_tier_option() -> str:
+    """The free-tier next step, which depends on this server's PAYMENT_MODE.
+
+    Settings only accept "free" or "" (normalised), so those are the cases.
+    """
+    if settings.payment_mode == "free":
+        return (
+            "Ask the gateway operator whether the free tier covers this "
+            "operation: this server already requests the free tier "
+            "(PAYMENT_MODE=free), and the gateway still asks for payment."
+        )
+    return (
+        "Use the gateway's free tier, if it offers one: this server is not "
+        "requesting it (PAYMENT_MODE is empty). Set PAYMENT_MODE=free "
+        "and restart this server."
+    )
+
+
+# The CLI and SDK can pay x402 (#279). Their operations are similar to this
+# server's tools, not the same: the CLI wraps the data in provenance metadata,
+# and the SDK does too unless raw: true, which uploads a JSON document without
+# base64 wrapping. This server uploads the data as given.
+# The SDK client has no method that extends a stamp, so extend names the CLI.
+# CLI v0.12.0 (the release; tag = main) has stamps extend with a required
+# --amount and a client without x402, so it cannot pay; no newer release
+# exists yet, so the line names the development branch (verified 2026-11-30). Its
+# upload already pays with --x402, so the upload line has no such caveat.
+# --gateway-url and gatewayUrl: the CLI's and the SDK's default is the
+# production gateway, which may not be the one that sent the 402. Their default
+# x402 network is Base Sepolia (CLI X402_NETWORK, CLI docs/x402-setup.md), so
+# the network setting is part of the pointer. The SDK's network option differs
+# between releases: 0.6.1 (main) takes a CAIP-2 id plus v1Network, development
+# also takes 'base' or 'base-sepolia'. So the pointer names no SDK values.
+# The placeholder stays: the configured gateway URL may hold secrets.
+_UPLOAD_ELSEWHERE = (
+    "For paid use, run a similar operation from start to end with the Swarm "
+    "Provenance CLI or SDK instead of this server: CLI swarm-prov-upload "
+    "--gateway-url <gateway URL> --x402 upload --file <path> (it buys a stamp "
+    "and uploads; set the network and wallet as its docs/x402-setup.md says), "
+    "or SDK @datafund/swarm-provenance (ProvenanceClient with gatewayUrl set "
+    "to <gateway URL> and the payment option; set the payment network to the "
+    "gateway's network, whose format depends on the SDK version).\n"
+)
+_EXTEND_ELSEWHERE = (
+    "For paid use, extend the stamp with the Swarm Provenance CLI instead "
+    "of this server: swarm-prov-upload --gateway-url <gateway URL> --x402 "
+    "stamps extend <stamp_id> --duration-hours <hours> (the released CLI "
+    "0.12.0 cannot pay for an extension, so install the CLI from its "
+    "development branch; set the network and wallet as its "
+    "docs/x402-setup.md says).\n"
+)
+
+
+def _paid_elsewhere_line(action: str) -> str:
+    """The line that names the CLI or SDK for paid use of ``action``."""
+    if action == "extend_stamp":
+        return _EXTEND_ELSEWHERE
+    return _UPLOAD_ELSEWHERE
+
+
+def format_payment_required(payment_info: Dict[str, Any], action: str) -> str:
+    """Explain an HTTP 402 Payment Required from the gateway.
+
+    ``payment_info`` comes from ``gateway_client.parse_payment_required``,
+    which prefers the x402 v2 ``PAYMENT-REQUIRED`` header. Every value in it
+    is gateway text, so it is printed through ``_gw``. When the gateway
+    offers a version other than v1, the offered versions are named (for
+    example "x402 versions offered: v1 and v2"); a v1-only 402 reads as
+    before.
+    """
+    msg = (
+        "💳 Payment required: the gateway requires payment for this operation "
+        f"({action}) and refused the request.\n"
+    )
+    if payment_info.get("error"):
+        msg += f"   Gateway message: {_gw(payment_info['error'], 300)}\n"
+    code = payment_info.get("code") or ""
+    # The gateway's error envelope sets HTTP_<status> when an endpoint gave no
+    # code of its own, as every standard x402 402 does: that adds nothing.
+    if code and not re.fullmatch(r"HTTP_\d+", code):
+        msg += f"   Gateway error code: {_gw(code, 60)}\n"
+
+    accepts = [a for a in payment_info.get("accepts") or [] if isinstance(a, dict)]
+    if accepts:
+        msg += _format_payment_options(
+            accepts,
+            payment_info.get("x402_version"),
+            _offered_x402_versions(payment_info),
+        )
+    else:
+        msg += "\n📋 The gateway sent no payment details.\n"
+        if payment_info.get("raw"):
+            msg += f"   Response body (start): {_gw(payment_info['raw'], 300)}\n"
+
+    msg += _format_free_tier(payment_info.get("free_tier"))
+    msg += (
+        "\nPaid x402 access is not supported by this server yet, so it cannot "
+        "pay for this request.\n"
+        f"{_paid_elsewhere_line(action)}"
+        "\nOptions:\n"
+        "   1. Ask the gateway operator which access options exist for this "
+        "operation, for example whether its free tier covers it.\n"
+        "   2. Use a different gateway that does not require x402 payment or that "
+        "offers a free tier: set SWARM_GATEWAY_URL and restart this server.\n"
+        f"   3. {_free_tier_option()}\n"
+        "\nRetrying without one of these changes will not help."
+    )
+    return msg
+
+
+def _payment_required_result(e: PaymentRequiredError, action: str) -> CallToolResult:
+    """A tool error for an HTTP 402 Payment Required from the gateway."""
+    text = format_payment_required(e.payment_info, action)
+    logger.error(f"{action}: gateway requires payment (HTTP 402)")
+    return CallToolResult(
+        content=[TextContent(type="text", text=_format_error(text, retryable=False))],
+        isError=True,
+    )
+
+
 def _bee_advisories(gateway_response: Dict[str, Any]) -> List[str]:
     """The gateway's advisory ``bee_node.warnings`` (few peers, chain lag)."""
     bee = gateway_response.get("bee_node")
     if not isinstance(bee, dict):
         return []
-    return [str(w) for w in bee.get("warnings") or []]
+    warnings = bee.get("warnings")
+    if not isinstance(warnings, list):
+        return []
+    return [w for w in warnings if isinstance(w, str)]
 
 
 def _bee_network_status(gateway_response: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -912,20 +1821,31 @@ def _bee_network_status(gateway_response: Dict[str, Any]) -> Optional[Dict[str, 
     ``ok``.
     """
     bee = gateway_response.get("bee_node")
-    state_keys = ("healthy", "network_availability", "connected_peers", "warming_up")
-    if not isinstance(bee, dict) or not any(k in bee for k in state_keys):
+    if not isinstance(bee, dict):
+        return None
+    # Only values of the right type count, for the decision and the summary.
+    # A bee_node with none of them counts as not reported.
+    # Any int, as before #270; another type is not reported.
+    peers = bee.get("connected_peers")
+    if not _is_plain_int(peers):
+        peers = None
+    availability = bee.get("network_availability")
+    if not isinstance(availability, str) or not availability.strip():
+        availability = None
+    flags = [bee.get(k) for k in ("healthy", "warming_up")]
+    if peers is None and availability is None and not any(
+        isinstance(flag, bool) for flag in flags
+    ):
         return None
 
-    peers = bee.get("connected_peers")
-    availability = bee.get("network_availability")
     problems = []
     if bee.get("healthy") is False:
         problems.append("gateway reports the Bee node unhealthy")
     if availability is not None and availability != "Available":
         problems.append(f"network availability is {_gw(availability)}")
-    if peers is not None and peers == 0:
+    if peers == 0:
         problems.append("Bee node has no connected peers")
-    if bee.get("warming_up"):
+    if bee.get("warming_up") is True:
         problems.append("Bee node is still warming up")
     advisories = _bee_advisories(gateway_response)
 
@@ -934,8 +1854,9 @@ def _bee_network_status(gateway_response: Dict[str, Any]) -> Optional[Dict[str, 
         parts.append(f"{_gw(peers)} peers")
     if availability:
         parts.append(f"availability {_gw(availability)}")
-    if bee.get("reachability"):
-        parts.append(f"reachability {_gw(bee['reachability'])}")
+    reachability = bee.get("reachability")
+    if isinstance(reachability, str) and reachability:
+        parts.append(f"reachability {_gw(reachability)}")
     return {
         "ok": not problems,
         "summary": ", ".join(parts) or "no details reported",
@@ -994,20 +1915,6 @@ def _chain_id_lines(provider) -> str:
     return text + "\n   ⚠️  Mainnet — transactions spend real ETH"
 
 
-def _rpc_urls() -> List[str]:
-    """Every configured and every in-use RPC URL."""
-    urls = [settings.chain_rpc_url] + (_parse_rpc_fallbacks() or [])
-    for client in (chain_client, _read_only_client, _unverified_write_client):
-        provider = getattr(client, "_provider", None)
-        if provider is None:
-            continue
-        urls.append(getattr(provider, "rpc_url", None))
-        others = getattr(provider, "_rpc_urls", None)
-        if isinstance(others, (list, tuple)):
-            urls.extend(others)
-    return [u for u in urls if isinstance(u, str) and u]
-
-
 def _redact_rpc_urls(result: CallToolResult) -> CallToolResult:
     """Cut RPC URLs in a tool result down to scheme, host and port.
 
@@ -1017,11 +1924,9 @@ def _redact_rpc_urls(result: CallToolResult) -> CallToolResult:
     urls = _rpc_urls()
     if not urls or not isinstance(result, CallToolResult):
         return result
-    hosts = {rpc_host(u) for u in urls} - {""}
     for item in result.content:
         if isinstance(item, TextContent):
-            # Literal URLs first: one without a scheme matches no URL pattern.
-            item.text = redact_urls(mask_literal_urls(item.text, urls), hosts)
+            item.text = _mask_rpc_text(item.text, urls)
     return result
 
 
@@ -1250,7 +2155,7 @@ async def _spend_confirmation(
         f"   Fee cap: {quote['max_fee_gwei']:g} gwei per gas\n"
     )
     if "fee_error" in quote:
-        text += f"   Current fee: {quote['fee_error']}\n"
+        text += f"   Current fee: {_exc_text(quote['fee_error'])}\n"
     else:
         text += f"   Max fee per gas now: {quote['max_fee_per_gas_gwei']:.6g} gwei\n"
     if "max_cost_per_tx_eth" in quote:
@@ -1309,7 +2214,7 @@ def create_server() -> Server:
                         },
                         "label": {
                             "type": "string",
-                            "description": "Optional human-readable label for easier stamp identification. If omitted, a unique label (mcp-<hex>) is generated so the batch can be found in list_stamps.",
+                            "description": "Optional human-readable label for easier stamp identification. If omitted, a unique label (mcp-<hex>) is generated so the batch can be found in list_stamps. The result shows it as requested, not as stored: list_stamps shows the label the gateway stored.",
                             "maxLength": 100,
                         },
                     },
@@ -1333,7 +2238,7 @@ def create_server() -> Server:
             ),
             Tool(
                 name="list_stamps",
-                description="List postage stamps available on the gateway. Each stamp includes access mode: owned (yours, dedicated) or shared (public, any gateway user). Also shows usability status and expiration.",
+                description=f"List postage stamps available on the gateway. Each stamp includes its access mode: shared (public, any gateway user can upload to it), owned (registered to the wallet that paid for it) or pool (gateway inventory). This server sends no wallet, so the gateway refuses its uploads to owned and pool stamps: use a shared stamp. Each stamp's Status says whether this server can upload to it and, if not, why: not usable by this server (pool, owned or another access mode), not usable yet (may still be propagating: poll check_stamp_health, do not buy another), cannot become usable ({_SPENT_REASONS_PHRASE}) or cannot be used because its batch ID is not in the expected format. If the stamp list is unknown or incomplete, do not buy a stamp: follow _next. Also shows expiration.",
                 inputSchema={"type": "object", "properties": {}, "required": []},
             ),
             Tool(
@@ -1365,7 +2270,7 @@ def create_server() -> Server:
                     "properties": {
                         "data": {
                             "type": "string",
-                            "description": "Data content to upload as a string (max 4096 bytes). Can be JSON, text, or any string data.",
+                            "description": "Data content to upload as a string (max 4096 bytes). Can be JSON, text, or any string data. With sign=notary, see sign for the required format.",
                             "maxLength": 4096,
                         },
                         "stamp_id": {
@@ -1380,7 +2285,24 @@ def create_server() -> Server:
                         },
                         "sign": {
                             "type": "string",
-                            "description": "Signing method for provenance. Use 'notary' to have the gateway cryptographically sign the data at upload time, creating a verifiable proof of upload. Check notary_info first to confirm signing is available. Omit it for an unsigned upload.",
+                            "description": (
+                                "Signing method for provenance. Use 'notary' to have "
+                                "the gateway sign the data. "
+                                f"{NOTARY_SIGNS_TEXT} {NOTARY_NOT_CONFIRMED_TEXT} "
+                                "Call get_notary_info first to check that signing is available. "
+                                'With notary, data must be a JSON object with a top-level "data" field, for example {"data": {...}, "signatures": []}. '
+                                '"signatures" is optional and must be an array. The gateway adds its signature to it. '
+                                "sign=notary adds these 400 refusals: "
+                                "INVALID_DOCUMENT_FORMAT when data is not a JSON "
+                                "object with a \"data\" field, or \"signatures\" is "
+                                "not an array; JSON_TOO_DEEP when objects and arrays "
+                                "in the whole document nest deeper than the "
+                                "gateway's limit; NOTARY_NOT_ENABLED or "
+                                "NOTARY_NOT_CONFIGURED when the notary is off. "
+                                "A signing failure inside the gateway returns 500. "
+                                "The stored document is larger than your input, and its content type is always application/json. "
+                                "Omit sign for an unsigned upload."
+                            ),
                             "enum": sorted(UPLOAD_SIGN_METHODS),
                         },
                     },
@@ -1389,14 +2311,14 @@ def create_server() -> Server:
             ),
             Tool(
                 name="download_data",
-                description="Download data from the Swarm network using a reference hash, retrieved through the gateway's Bee node. The reference can come from upload_data or any other Swarm upload. Returns the decoded content for text/JSON, or size and type metadata for binary data. A not-found result says whether the gateway is connected to the Swarm network — do not re-upload when it is not.",
+                description="Download data from the Swarm network using a reference hash, retrieved through the gateway's Bee node. The reference can come from upload_data or any other Swarm upload. Returns the decoded content for text/JSON, or size and type metadata for binary data, plus a 'Reference check' line. The content is 'verified' only when it is at most 4096 bytes and its single-chunk Swarm address equals the reference. Otherwise the check says 'not checked' and why: references from upload_data most likely name a /bzz manifest, which this server cannot check; the content is larger than one chunk; or the reference is encrypted. Treat unchecked content as unverified. A not-found result says whether the gateway is connected to the Swarm network — do not re-upload when it is not.",
                 inputSchema={
                     "type": "object",
                     "properties": {
                         "reference": {
                             "type": "string",
-                            "description": "64-character hexadecimal Swarm reference hash (without 0x prefix). Example: b2c3d4e5f6789abcdef0123456789abcdef0123456789abcdef0123456789ab",
-                            "pattern": "^[a-fA-F0-9]{64}$",
+                            "description": "Swarm reference (without 0x prefix): 64 hexadecimal characters, or 128 for an encrypted reference. Example: b2c3d4e5f6789abcdef0123456789abcdef0123456789abcdef0123456789abc",
+                            "pattern": SWARM_REFERENCE_SCHEMA_PATTERN,
                         }
                     },
                     "required": ["reference"],
@@ -1458,29 +2380,76 @@ def create_server() -> Server:
                     ),
                     Tool(
                         name="anchor_hash",
-                        description="Register a Swarm reference hash on the blockchain, creating an immutable provenance record with owner, timestamp, and data type. Costs gas — requires a funded wallet (check with chain_balance). If the hash is already registered, returns the existing record without error. Do not use this on hashes that will be the new_hash in record_transform — record_transform auto-registers them.",
+                        description=(
+                            "Register a hash on the blockchain, creating an "
+                            "immutable provenance record with owner, timestamp, and "
+                            "data type. Without storage_ref, swarm_hash is usually "
+                            "the Swarm reference from upload_data. With storage_ref, "
+                            "swarm_hash is the content hash (SHA-256 of the data) "
+                            "and storage_ref is the Swarm reference; the two must "
+                            "differ. Costs gas — requires a funded "
+                            "wallet (check with chain_balance). If the hash is "
+                            "already registered to the expected owner (owner, or the "
+                            "wallet), it returns the existing record without error. "
+                            "If another address owns it, the result is an error. With "
+                            "storage_ref, an existing record of the expected owner "
+                            "is a success only when it already links the same "
+                            "storage_ref; "
+                            "otherwise the result is an error. owner and storage_ref "
+                            "can be combined. Do not use this on hashes that will be "
+                            "the new_hash in record_transform — record_transform "
+                            "auto-registers them."
+                        ),
                         inputSchema={
                             "type": "object",
                             "properties": {
                                 "swarm_hash": {
                                     "type": "string",
-                                    "description": "64-character hexadecimal Swarm reference hash to anchor on-chain (without 0x prefix)",
+                                    "description": (
+                                        "64-character hexadecimal hash to anchor "
+                                        "on-chain (without 0x prefix). Without "
+                                        "storage_ref, usually the Swarm reference "
+                                        "from upload_data. With storage_ref, the "
+                                        "content hash (SHA-256 of the data); it must "
+                                        "differ from storage_ref."
+                                    ),
                                     "pattern": "^[a-fA-F0-9]{64}$",
                                 },
                                 "data_type": {
                                     "type": "string",
-                                    "description": "Data type/category for the on-chain record (default: 'swarm-provenance')",
+                                    "description": (
+                                        "Data type/category for the on-chain record "
+                                        "(default: 'swarm-provenance'). Must not be "
+                                        "empty; at most 64 UTF-8 bytes."
+                                    ),
                                     "default": "swarm-provenance",
                                     "maxLength": 64,
                                 },
                                 "owner": {
                                     "type": "string",
-                                    "description": "Ethereum address to register as the data owner. If omitted, the wallet address is used. Use this to register data on behalf of another address (requires delegate authorization).",
+                                    "description": (
+                                        "Ethereum address to register as the data "
+                                        "owner. If omitted, the wallet address is "
+                                        "used. Use this to register data on behalf of "
+                                        "another address (requires delegate "
+                                        "authorization). Do not pass the wallet's own "
+                                        "address (omit owner instead) or the zero "
+                                        "address. A mixed-case address must have a "
+                                        "valid EIP-55 checksum."
+                                    ),
                                     "pattern": "^0x[a-fA-F0-9]{40}$",
                                 },
                                 "storage_ref": {
                                     "type": "string",
-                                    "description": "Optional 64-character hex storage reference (e.g. Swarm hash) to link bidirectionally with the data hash. Enables reverse lookup via lookup_by_storage_ref.",
+                                    "description": (
+                                        "Optional 64-character hex storage reference "
+                                        "to link bidirectionally with swarm_hash: "
+                                        "the Swarm reference that upload_data "
+                                        "returned. Enables reverse lookup "
+                                        "via lookup_by_storage_ref. Works with or "
+                                        "without owner. Must differ from swarm_hash "
+                                        "and must not be all zeros."
+                                    ),
                                     "pattern": "^[a-fA-F0-9]{64}$",
                                 },
                             },
@@ -1489,7 +2458,7 @@ def create_server() -> Server:
                     ),
                     Tool(
                         name="verify_hash",
-                        description="Check whether a Swarm reference hash is registered on the blockchain. Returns verified status with basic provenance info (owner, timestamp, data type) if found. Read-only — no gas or wallet key required.",
+                        description="Check whether a Swarm reference hash is registered on the blockchain. Returns verified status with basic provenance info (owner, timestamp, data type) if found. Pass expected_owner to fail when the record belongs to another address. Read-only — no gas or wallet key required.",
                         inputSchema={
                             "type": "object",
                             "properties": {
@@ -1497,6 +2466,11 @@ def create_server() -> Server:
                                     "type": "string",
                                     "description": "64-character hexadecimal Swarm reference hash to verify (without 0x prefix)",
                                     "pattern": "^[a-fA-F0-9]{64}$",
+                                },
+                                "expected_owner": {
+                                    "type": "string",
+                                    "description": "Optional Ethereum address the record must belong to. If the hash is registered to a different owner, the result is an error that shows both addresses.",
+                                    "pattern": "^0x[a-fA-F0-9]{40}$",
                                 },
                             },
                             "required": ["swarm_hash"],
@@ -1549,7 +2523,7 @@ def create_server() -> Server:
                     ),
                     Tool(
                         name="record_merge_transform",
-                        description="Record an N-to-1 merge transformation on-chain, linking multiple source hashes to a single merged result. All source hashes must be already anchored. The new_hash must NOT be previously anchored — record_merge_transform registers it automatically. Costs gas. Requires v2 contract.",
+                        description="Record an N-to-1 merge transformation on-chain, linking multiple source hashes to a single merged result. All source hashes must be already anchored. The new_hash must NOT be previously anchored — record_merge_transform registers it automatically. Costs gas. Requires contract v2 or later.",
                         inputSchema={
                             "type": "object",
                             "properties": {
@@ -1575,7 +2549,11 @@ def create_server() -> Server:
                                 },
                                 "new_data_type": {
                                     "type": "string",
-                                    "description": "Data type for the merged result (default: 'merged'). Max 64 characters.",
+                                    "description": (
+                                        "Data type for the merged result (default: "
+                                        "'merged'). Must not be empty; at most 64 "
+                                        "characters and 64 UTF-8 bytes."
+                                    ),
                                     "default": "merged",
                                     "maxLength": 64,
                                 },
@@ -1585,7 +2563,7 @@ def create_server() -> Server:
                     ),
                     Tool(
                         name="get_provenance_chain",
-                        description="Follow the transformation lineage for a Swarm hash. Walks both directions — from any node it finds parents (originals) and children (derived versions). Can be called on a leaf, middle, or root hash. Read-only, no gas or wallet key required.",
+                        description="Follow the transformation lineage for a Swarm hash. Walks both directions — from any node it finds parents (originals) and children (derived versions). Can be called on a leaf, middle, or root hash. Each node lists its parent hashes, and each edge is shown as 'parent_hash -> child_hash'. If a node could not be read, max_depth stopped the walk, or the event index could not be built (links then come from per-node queries that cover only recent blocks and no merges), the output starts with an INCOMPLETE banner that names those hashes, gives the reason and ends with a Retry line. Read-only, no gas or wallet key required.",
                         inputSchema={
                             "type": "object",
                             "properties": {
@@ -1723,8 +2701,8 @@ def create_server() -> Server:
             logger.error(
                 "Error in tool %s: %s\n%s",
                 name,
-                redact_urls(mask_literal_urls(e, urls)),
-                redact_urls(mask_literal_urls(trace, urls)),
+                _mask_rpc_text(e, urls, all_urls=True),
+                _mask_rpc_text(trace, urls, all_urls=True),
             )
             retryable = _is_retryable_error(e)
             return CallToolResult(
@@ -1732,7 +2710,8 @@ def create_server() -> Server:
                     TextContent(
                         type="text",
                         text=_format_error(
-                            f"Error executing {name}: {str(e)}",
+                            f"Error executing {name}: {_exc_text(e)}"
+                            + _exc_tx_line(e),
                             retryable=retryable,
                             next_tool=_recovery_hint(e),
                         ),
@@ -1749,7 +2728,7 @@ def create_server() -> Server:
         return [
             Prompt(
                 name="provenance-upload",
-                description="Upload data with provenance to Swarm. Guides through health check, stamp selection/purchase, upload, and verification.",
+                description="Upload data with provenance to Swarm. Guides through health check, stamp selection/purchase, upload, and a download to confirm the stored content.",
                 arguments=[
                     PromptArgument(
                         name="data",
@@ -1765,11 +2744,11 @@ def create_server() -> Server:
             ),
             Prompt(
                 name="provenance-verify",
-                description="Verify existing provenance data by downloading and inspecting it from Swarm.",
+                description="Download existing provenance data from Swarm, inspect it, and report what the reference check covered.",
                 arguments=[
                     PromptArgument(
                         name="reference",
-                        description="64-character hex Swarm reference hash to verify",
+                        description="Swarm reference of the data to download and inspect",
                         required=True,
                     ),
                 ],
@@ -1820,11 +2799,14 @@ def create_server() -> Server:
                                 f"Content-Type: {content_type}\n\n"
                                 f"Follow these steps:\n"
                                 f"1. Call health_check to verify the gateway is reachable\n"
-                                f"2. Call purchase_stamp (size 'small' for small data) to get your own stamp, "
-                                f"or use an owned stamp from list_stamps.\n"
+                                f"2. Call purchase_stamp (size 'small' for small data) to get a stamp, "
+                                f"or reuse a stamp that list_stamps marks 'Usable' (this server "
+                                f"cannot upload to 'owned' or 'pool' stamps).\n"
                                 f"3. Poll check_stamp_health every 15 seconds until ready (up to 2 minutes)\n"
                                 f"4. Call upload_data with the data and your stamp_id\n"
-                                f"5. Call download_data with the returned reference to verify the upload\n"
+                                f"5. Call download_data with the returned reference and check that the content "
+                                f"is the data you uploaded. Its 'Reference check' line usually says 'not checked' "
+                                f"for upload_data references, because they most likely name a /bzz manifest\n"
                                 f"6. Report the reference hash — this is the permanent Swarm address"
                             ),
                         ),
@@ -1835,20 +2817,26 @@ def create_server() -> Server:
         elif name == "provenance-verify":
             reference = args.get("reference", "<reference hash>")
             return GetPromptResult(
-                description="Verify existing provenance data from Swarm",
+                description="Inspect existing provenance data from Swarm",
                 messages=[
                     PromptMessage(
                         role="user",
                         content=TextContent(
                             type="text",
                             text=(
-                                f"Verify this provenance data from Swarm:\n\n"
+                                f"Inspect this provenance data from Swarm:\n\n"
                                 f"Reference: {reference}\n\n"
                                 f"Steps:\n"
                                 f"1. Call download_data with the reference hash\n"
-                                f"2. Inspect the returned content — check structure, fields, and integrity\n"
-                                f"3. Report what was found: content type, size, key fields, "
-                                f"and whether the data appears intact"
+                                f"2. Read the 'Reference check' line. 'verified' means the bytes are "
+                                f"the single Swarm chunk the reference names. 'not checked' means "
+                                f"nothing proves the bytes belong to the reference; give the reason. "
+                                f"Even when it says 'verified', check that the content is the document "
+                                f"you expected: a verified chunk proves only that the bytes are the chunk "
+                                f"the reference names\n"
+                                f"3. Inspect the returned content: structure, fields, and whether it is well formed\n"
+                                f"4. Report the content type, size, key fields, and the reference check result. "
+                                f"Do not call the content cryptographically verified unless the check says 'verified'"
                             ),
                         ),
                     )
@@ -1865,15 +2853,19 @@ def create_server() -> Server:
                             type="text",
                             text=(
                                 "Review my Swarm stamp inventory and recommend actions:\n\n"
-                                "list_stamps shows your owned stamps and public stamps. Stamps with accessMode 'owned' are yours; 'shared' are public stamps usable by any gateway user. If you only have public stamps, recommend purchasing dedicated stamps or running your own node for production use.\n\n"
+                                "list_stamps shows public stamps (accessMode 'shared'), which any gateway user can upload to, and can also show 'owned' and 'pool' stamps. This server sends no wallet, so the gateway refuses its uploads to 'owned' stamps (registered to the wallet that paid for them) and 'pool' stamps (gateway inventory). Only 'shared' stamps and stamps without an access mode are usable here. For production use with predictable capacity, recommend running your own Bee node or gateway.\n\n"
                                 "Steps:\n"
-                                "1. Call list_stamps to see all stamps\n"
-                                "2. For stamps you own, check if usable, utilization, and TTL\n"
+                                "1. Call list_stamps to see all stamps. Its Status field says whether this server can upload to each stamp, and why not\n"
+                                "2. For stamps this server can use, check if usable, utilization, and TTL\n"
                                 "3. Call check_stamp_health on any stamp that looks concerning\n"
                                 "4. Recommend actions:\n"
                                 "   - Stamps with high utilization → purchase a new one\n"
                                 "   - Stamps with low TTL → extend_stamp to add time\n"
-                                "   - No usable stamps → purchase_stamp\n"
+                                "   - Stamps marked 'Not usable yet' → poll check_stamp_health; do not buy another while they propagate\n"
+                                "   - No usable stamps and none pending → purchase_stamp\n"
+                                "   - The stamp list is unknown or incomplete, or a "
+                                "stamp has an access mode the gateway does not "
+                                "document → do not buy; follow _next\n"
                                 "5. Summarize the inventory status and recommended actions"
                             ),
                         ),
@@ -1892,11 +2884,15 @@ def create_server() -> Server:
                 f"1. Call health_check — verify gateway and chain connectivity\n"
                 f"2. Call chain_balance — confirm wallet has ETH for gas\n"
                 f"3. Call purchase_stamp (size 'small' for small data) to get a stamp, "
-                f"or use an owned stamp from list_stamps.\n"
+                f"or reuse a stamp that list_stamps marks 'Usable' (this server "
+                f"cannot upload to 'owned' or 'pool' stamps).\n"
                 f"4. Poll check_stamp_health every 15 seconds until can_upload is true (up to 2 minutes)\n"
                 f"5. Call upload_data with the data and your stamp_id — save the reference hash\n"
                 f"6. Call anchor_hash with the reference hash to register it on-chain. "
-                f"Optionally pass storage_ref (the Swarm reference from step 5) for bidirectional lookup.\n"
+                f"Do not pass the same reference as storage_ref: storage_ref must "
+                f"differ from swarm_hash. To link a storage reference, anchor the "
+                f"SHA-256 of the data as swarm_hash and pass the reference from "
+                f"step 5 as storage_ref.\n"
                 f"7. Call verify_hash to confirm the on-chain registration succeeded"
             )
 
@@ -1908,8 +2904,12 @@ def create_server() -> Server:
                     f"record_transform registers it automatically.\n"
                     f"10. Call record_transform with original_hash (from step 5), "
                     f'new_hash (from step 8), and description: "{transform_desc}"\n'
-                    f"11. Optionally call set_storage_ref to link the new hash to its Swarm reference (from step 8)\n"
-                    f"12. Call get_provenance_chain on the original hash to verify the lineage"
+                    f"11. set_storage_ref does not apply here: the new hash is the "
+                    f"Swarm reference itself, and a storage reference must differ "
+                    f"from the hash it is linked to\n"
+                    f"12. Call get_provenance_chain on the original hash to verify the lineage. "
+                    f"If the output starts with INCOMPLETE, the lineage is partial: "
+                    f"follow its Retry line before you rely on it"
                 )
 
             return GetPromptResult(
@@ -1990,24 +2990,30 @@ async def handle_purchase_stamp(arguments: Dict[str, Any]) -> CallToolResult:
             duration_hours, size=size, depth=depth, label=label
         )
 
-        # Check if purchase was actually successful
+        # A 2xx whose answer cannot be read: the purchase may have happened.
+        if not isinstance(result, dict):
+            return _ambiguous_write_result(
+                "Stamp purchase",
+                _NOT_EXPECTED_FORMAT,
+                "list_stamps",
+                _new_batch_hint(label, depth),
+            )
+
+        # A 2xx without a valid batch ID: the purchase may still have
+        # happened, so the agent must look before it buys again.
         batch_id = result.get("batchID")
-        if not batch_id:
-            error_msg = f"❌ Stamp purchase failed - no stamp ID returned!\n\nGateway response: {_gw(repr(result), 300)}"
-            logger.error(
-                f"Purchase failed - missing batchID in response: {_gw(repr(result), 300)}"
+        if not _is_gateway_batch_id(batch_id):
+            reason = (
+                "the gateway's answer has no batch ID"
+                if batch_id is None
+                else "the batch ID in the gateway's answer is not a "
+                "64-character hexadecimal string"
             )
-            return CallToolResult(
-                content=[
-                    TextContent(
-                        type="text",
-                        text=_format_error(
-                            error_msg, retryable=True, next_tool="health_check"
-                        ),
-                    )
-                ],
-                isError=True,
+            return _ambiguous_write_result(
+                "Stamp purchase", reason, "list_stamps", _new_batch_hint(label, depth)
             )
+        # 64 hexadecimal characters, as the tool description says: no 0x.
+        batch_id = _clean_gateway_batch_id(batch_id)
 
         response_text = f"🎉 Stamp purchased successfully!\n\n"
         response_text += f"📋 Your Stamp Details:\n"
@@ -2017,16 +3023,27 @@ async def handle_purchase_stamp(arguments: Dict[str, Any]) -> CallToolResult:
             response_text += f"   Depth: {depth}\n"
         else:
             response_text += f"   Size: {size}\n"
-        if label:
-            response_text += f"   Label: {_label(label)}\n"
+        # The gateway's answer does not carry the label, and older gateways
+        # dropped it without saying so: show the requested one as such.
+        stored_label = result.get("label")
+        if isinstance(stored_label, str) and stored_label:
+            response_text += f"   Label: {_label(stored_label)}\n"
+        elif label:
+            response_text += (
+                f"   Label requested: {_label(label)} (not confirmed by the "
+                "gateway; list_stamps shows the label it stored)\n"
+            )
         response_text += f"\n✅ Stamp ID: `{batch_id}`\n"
 
         propagation_status = result.get("propagationStatus")
-        estimated_ready = result.get("estimatedReadyAt")
+        estimated_ready = _gw_text(result.get("estimatedReadyAt"))
+        has_estimate = _is_text(result.get("estimatedReadyAt"))
         if propagation_status == "ready":
             response_text += "⏱️  Stamp is ready immediately (from the gateway pool).\n"
-        elif propagation_status == "propagating" and estimated_ready:
-            response_text += f"⏱️  Stamp is propagating — estimated ready at {_gw(estimated_ready)}.\n"
+        elif propagation_status == "propagating" and has_estimate:
+            response_text += (
+                f"⏱️  Stamp is propagating — estimated ready at {estimated_ready}.\n"
+            )
             response_text += (
                 "   → Use check_stamp_health to confirm it's ready before uploading."
             )
@@ -2042,33 +3059,14 @@ async def handle_purchase_stamp(arguments: Dict[str, Any]) -> CallToolResult:
 
         return CallToolResult(content=[TextContent(type="text", text=response_text)])
 
-    except ValueError as e:
-        from requests.exceptions import JSONDecodeError
-
-        if isinstance(e, JSONDecodeError):
-            # A 2xx with an unreadable body — the write probably succeeded
-            return _ambiguous_write_result(
-                "Stamp purchase", e, "list_stamps", _new_batch_hint(label, depth)
-            )
-        error_msg = f"Validation error: {str(e)}"
-        logger.error(error_msg)
-        return CallToolResult(
-            content=[
-                TextContent(
-                    type="text",
-                    text=_format_error(
-                        error_msg, retryable=False, next_tool="purchase_stamp"
-                    ),
-                )
-            ],
-            isError=True,
-        )
+    except PaymentRequiredError as e:
+        return _payment_required_result(e, "purchase_stamp")
     except RequestException as e:
         if _is_ambiguous_write_error(e):
             return _ambiguous_write_result(
                 "Stamp purchase", e, "list_stamps", _new_batch_hint(label, depth)
             )
-        error_msg = _gateway_error_text(f"Failed to purchase stamp: {str(e)}", e)
+        error_msg = _gateway_error_text(f"Failed to purchase stamp: {_exc_text(e)}", e)
         logger.error(error_msg)
         return CallToolResult(
             content=[
@@ -2083,6 +3081,78 @@ async def handle_purchase_stamp(arguments: Dict[str, Any]) -> CallToolResult:
             ],
             isError=True,
         )
+    # After RequestException on purpose: requests' JSONDecodeError is also
+    # a ValueError and must reach _is_ambiguous_write_error.
+    except ValueError as e:
+        error_msg = f"Validation error: {str(e)}"
+        logger.error(error_msg)
+        return CallToolResult(
+            content=[
+                TextContent(
+                    type="text",
+                    text=_format_error(
+                        error_msg, retryable=False, next_tool="purchase_stamp"
+                    ),
+                )
+            ],
+            isError=True,
+        )
+
+
+# A batch TTL above this (about 3,000 years) is printed as the gateway sent
+# it, not converted.
+MAX_TTL_SECONDS = 10**11
+# get_stamp_status prints a numeric amount or block number only up to these.
+MAX_STAMP_AMOUNT = 10**40
+MAX_BLOCK_NUMBER = 10**12
+
+
+def _ttl_text(ttl: Union[int, float]) -> str:
+    """A validated TTL in seconds, with the days it is."""
+    return f"{ttl:,} seconds ({ttl/86400:.1f} days)"
+
+
+def _format_stamp_utilization(details: Dict[str, Any]) -> str:
+    """Stamp utilization as a percentage.
+
+    Bee's ``utilization`` is the number of filled slots in the fullest
+    bucket, not a percentage. Each bucket holds 2^(depth - bucketDepth) slots.
+    """
+
+    def _is_int(v: Any) -> bool:
+        return isinstance(v, int) and not isinstance(v, bool)
+
+    percent = _number_in(details.get("utilizationPercent"), 0, 100)
+
+    raw = details.get("utilization")
+    count = None
+    if _is_int(raw):
+        count = raw
+    elif isinstance(raw, float) and math.isfinite(raw) and raw.is_integer():
+        count = int(raw)
+
+    depth = details.get("depth")
+    bucket_depth = details.get("bucketDepth")
+    slots = None
+    if _is_int(depth) and _is_int(bucket_depth) and 0 <= bucket_depth < depth <= 255:
+        slots = 2 ** (depth - bucket_depth)
+
+    if count is not None and slots is not None and 0 <= count <= slots:
+        # The gateway's utilizationPercent wins when it disagrees with the count.
+        if percent is None:
+            percent = count / slots * 100
+        return f"{percent:.1f}% ({count} of {slots} slots in the fullest bucket)"
+
+    detail = None
+    if raw is not None:
+        # Not validated against the bucket size, so cap it like any gateway value.
+        shown = _gw(count if count is not None else raw, 40)
+        detail = f"filled slots in the fullest bucket: {shown}"
+    if percent is not None:
+        return f"{percent:.1f}% ({detail})" if detail else f"{percent:.1f}%"
+    if detail:
+        return f"not available ({detail})"
+    return "N/A"
 
 
 async def handle_get_stamp_status(arguments: Dict[str, Any]) -> CallToolResult:
@@ -2098,67 +3168,104 @@ async def handle_get_stamp_status(arguments: Dict[str, Any]) -> CallToolResult:
         result = gateway_client.get_stamp_details(clean_stamp_id)
 
         response_text = f"Stamp Details for {clean_stamp_id}:\n"
-        response_text += f"Amount: {result.get('amount', 'N/A')}\n"
-        response_text += f"Depth: {result.get('depth', 'N/A')}\n"
-        response_text += f"Bucket Depth: {result.get('bucketDepth', 'N/A')}\n"
-        response_text += f"Block Number: {result.get('blockNumber', 'N/A')}\n"
+        if not isinstance(result, dict):
+            response_text += (
+                f"The stamp's state is unknown: {_NOT_EXPECTED_FORMAT}. "
+                "Check it in list_stamps.\n"
+            )
+            response_text += _format_hints("list_stamps", ["check_stamp_health"])
+            return CallToolResult(
+                content=[TextContent(type="text", text=response_text)]
+            )
+        # Each gateway value is printed only after a check (#242). A value
+        # that fails it is N/A, as a missing one is, never its repr (#270).
+        # The amount may also be text, as Bee sends it.
+        amount = _number_in(result.get("amount"), 0, MAX_STAMP_AMOUNT)
+        if amount is None:
+            amount = _gw_text(result.get("amount"), 40) or "N/A"
+        response_text += f"Amount: {amount}\n"
+        # An int outside the checked range prints as it did before #270:
+        # the models type these as int with no bounds.
+        for name, key in (("Depth", "depth"), ("Bucket Depth", "bucketDepth")):
+            depth = _plain_depth(result.get(key))
+            if depth is None:
+                raw = result.get(key)
+                depth = _gw(raw, 20) if _is_plain_int(raw) else "N/A"
+            response_text += f"{name}: {depth}\n"
+        block = _number_in(result.get("blockNumber"), 0, MAX_BLOCK_NUMBER)
+        if block is None:
+            raw = result.get("blockNumber")
+            block = _gw(raw, 20) if _is_plain_int(raw) else "N/A"
+        response_text += f"Block Number: {block}\n"
 
         # Enhanced TTL information
-        batch_ttl = result.get("batchTTL", "N/A")
-        if batch_ttl != "N/A":
-            response_text += (
-                f"Batch TTL: {batch_ttl:,} seconds ({batch_ttl/86400:.1f} days)\n"
-            )
+        ttl = _number_in(result.get("batchTTL"), 0, MAX_TTL_SECONDS)
+        if ttl is not None:
+            shown = _ttl_text(ttl)
+        elif _is_plain_int(result.get("batchTTL")):
+            shown = _gw(result.get("batchTTL"), 40)
         else:
-            response_text += f"Batch TTL: {batch_ttl}\n"
+            shown = "N/A"
+        response_text += f"Batch TTL: {shown}\n"
 
-        response_text += (
-            f"Expected Expiration: {_gw(result.get('expectedExpiration', 'N/A'))}\n"
-        )
+        expiry = result.get("expectedExpiration")
+        expiry = _gw(expiry) if isinstance(expiry, str) else "N/A"
+        response_text += f"Expected Expiration: {expiry}\n"
 
         # Enhanced usability information
-        usable = result.get("usable", "N/A")
-        response_text += f"Usable: {usable}"
+        usable = result.get("usable")
+        response_text += f"Usable: {_flag_text(usable)}"
         if usable is False:
             response_text += " ⚠️  (Cannot be used for uploads)"
         elif usable is True:
             response_text += " ✅ (Ready for uploads)"
         response_text += "\n"
 
-        utilization = result.get("utilization", "N/A")
-        if utilization != "N/A" and isinstance(utilization, (int, float)):
-            response_text += f"Utilization: {utilization}%\n"
-        else:
-            response_text += f"Utilization: {utilization}\n"
+        response_text += f"Utilization: {_format_stamp_utilization(result)}\n"
 
-        response_text += f"Immutable: {result.get('immutableFlag', 'N/A')}\n"
-        response_text += f"Local: {result.get('local', 'N/A')}\n"
+        response_text += f"Immutable: {_flag_text(result.get('immutableFlag'))}\n"
+        response_text += f"Local: {_flag_text(result.get('local'))}\n"
 
-        if result.get("label"):
+        if _is_text(result.get("label")):
             response_text += f"Label: {quote(result['label'])}\n"
             response_text += f"{QUOTED_NOTE}\n"
 
         # Propagation timing (from gateway, when available)
         propagation_status = result.get("propagationStatus")
         seconds_since = result.get("secondsSincePurchase")
-        estimated_ready = result.get("estimatedReadyAt")
+        estimated_ready = _gw_text(result.get("estimatedReadyAt"))
+        has_estimate = _is_text(result.get("estimatedReadyAt"))
 
-        if propagation_status:
+        if isinstance(propagation_status, str) and propagation_status:
             response_text += f"Propagation: {_gw(propagation_status)}"
-            if seconds_since is not None:
-                response_text += f" ({seconds_since}s since purchase)"
-            if estimated_ready and propagation_status == "propagating":
+            # Left out when it is not a number, as when it is missing; an
+            # int out of range prints as before #270.
+            age = _stamp_age(seconds_since)
+            if age is not None:
+                response_text += f" ({age}s since purchase)"
+            elif _is_plain_int(seconds_since):
+                response_text += f" ({_gw(seconds_since, 20)} since purchase)"
+            if has_estimate and propagation_status == "propagating":
                 response_text += f" — ready at {estimated_ready}"
             response_text += "\n"
 
-        # Contextual hints based on usability
+        # Contextual hints based on usability. Null is a valid Optional and
+        # keeps the not-usable hints; any other non-bool value is unknown.
         if usable is True:
             response_text += _format_hints(
                 "upload_data", ["extend_stamp", "check_stamp_health"]
             )
-        else:
+        elif usable is False or usable is None:
             response_text += _format_hints(
                 "purchase_stamp", ["extend_stamp", "list_stamps"]
+            )
+        else:
+            response_text += (
+                "\n💡 The gateway's usable value is not in the expected format, "
+                "so the stamp's state is unknown. Check it with check_stamp_health."
+            )
+            response_text += _format_hints(
+                "check_stamp_health", ["list_stamps", "extend_stamp"]
             )
 
         return CallToolResult(content=[TextContent(type="text", text=response_text)])
@@ -2178,7 +3285,7 @@ async def handle_get_stamp_status(arguments: Dict[str, Any]) -> CallToolResult:
             isError=True,
         )
     except RequestException as e:
-        error_msg = f"Failed to get stamp status: {str(e)}"
+        error_msg = f"Failed to get stamp status: {_exc_text(e)}"
         logger.error(error_msg)
         return CallToolResult(
             content=[
@@ -2195,82 +3302,165 @@ async def handle_get_stamp_status(arguments: Dict[str, Any]) -> CallToolResult:
         )
 
 
+# list_stamps status for each _stamp_readiness kind.
+_STAMP_STATUS = {
+    "writable": "✅ Usable",
+    "pending": "⏳ Not usable yet (may still be propagating)",
+    "pool": "⛔ Not usable by this server (pool stamp: gateway inventory)",
+    "owned": (
+        "⛔ Not usable by this server (owned stamp: registered to the wallet "
+        "that paid for it)"
+    ),
+    "other": "⛔ Not usable by this server (access mode it cannot use)",
+}
+# A writable or pending stamp whose batch ID cannot be read.
+_STAMP_STATUS_NO_ID = "⚠️ Cannot be used: the batch ID is not in the expected format"
+# secondsSincePurchase above this (ten years) is not printed.
+MAX_STAMP_AGE_SECONDS = 10 * 365 * 86400
+
+
+def _stamp_status(stamp: Dict[str, Any], kind: str) -> str:
+    """The Status field list_stamps prints for one stamp."""
+    if kind == "spent":
+        reason = _SPENT_REASON_TEXT.get(stamp.get("unusableReason"), "")
+        return f"❌ Cannot become usable ({reason})" if reason else "❌ Cannot become usable"
+    return _STAMP_STATUS[kind]
+
+
+def _plain_depth(value: Any) -> Optional[int]:
+    """A stamp depth, only as a plain int from 0 to 255."""
+    if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 255:
+        return value
+    return None
+
+
+def _stamp_age(value: Any) -> Optional[float]:
+    """secondsSincePurchase, only as a finite, non-negative, sane number."""
+    return _number_in(value, 0, MAX_STAMP_AGE_SECONDS)
+
+
 async def handle_list_stamps(arguments: Dict[str, Any]) -> CallToolResult:
-    """Handle stamp listing requests."""
+    """Handle stamp listing requests.
+
+    Uses the readiness rule health_check uses (_stamp_readiness): a stamp is
+    usable here only when it is usable and its access mode is one this
+    server can write to. _next follows the same order as health_check.
+    """
     try:
         result = gateway_client.list_stamps()
-        stamps = result.get("stamps", [])
-        total_count = result.get("total_count", 0)
+        listed = _stamp_list(result)
+        if listed is None:
+            # Not "no stamps": never a purchase on a list it cannot read.
+            response_text = f"⚠️  {_STAMP_LIST_UNKNOWN} {_REPEAT_TO_OPERATOR}\n"
+            response_text += _format_hints("health_check", ["check_stamp_health"])
+            return CallToolResult(
+                content=[TextContent(type="text", text=response_text)]
+            )
+        stamps, unreadable = listed
+        # The gateway's total_count is not printed: the count is the number
+        # of entries listed here.
+        counts = _writable_stamp_counts(stamps)
+        # A usable or pending stamp without a valid batch ID cannot be used
+        # either: both kinds make the list incomplete.
+        no_id = counts["unreadable"]
 
-        has_usable = False
-        if total_count == 0:
+        if not stamps:
             response_text = "📭 No stamps found.\n\n💡 Use the 'purchase_stamp' tool to create your first stamp!"
         else:
-            response_text = f"📋 Found {total_count} stamp(s):\n\n"
+            response_text = f"📋 Found {len(stamps)} stamp(s):\n\n"
 
             for stamp in stamps:
-                batch_id = stamp.get("batchID", "N/A")
-                expiration = stamp.get("expectedExpiration", "N/A")
-                usable = stamp.get("usable", "N/A")
-
-                if usable is True:
-                    has_usable = True
-
-                # Status with emoji
-                if usable is True:
-                    status = "✅ Usable"
-                elif usable is False:
-                    status = "❌ Expired"
-                else:
-                    status = "❓ Unknown"
+                batch_id = _clean_gateway_batch_id(stamp.get("batchID")) or "N/A"
+                expiration = _gw_text(stamp.get("expectedExpiration"), 40) or "N/A"
+                kind = _stamp_readiness(stamp)
+                status = _stamp_status(stamp, kind)
+                if kind in ("writable", "pending") and batch_id == "N/A":
+                    status = _STAMP_STATUS_NO_ID
 
                 response_text += f"Batch ID: {batch_id}\n"
                 detail_line = f"  Expiration: {expiration} | Status: {status}"
 
-                # Surface access mode when provided by gateway
+                # Surface access mode when provided by gateway. A rejected
+                # mode is always shown, even an empty one.
                 access_mode = stamp.get("accessMode")
-                if access_mode:
-                    detail_line += f" | Access: {_gw(access_mode)}"
+                if access_mode or kind == "other":
+                    shown = (
+                        _gw(access_mode, 30) or "(empty)"
+                        if isinstance(access_mode, str)
+                        else "N/A"
+                    )
+                    detail_line += f" | Access: {shown}"
 
                 # Surface propagation status when provided
-                propagation_status = stamp.get("propagationStatus")
+                propagation_status = _gw_text(stamp.get("propagationStatus"), 30)
                 if propagation_status:
-                    detail_line += f" | Propagation: {_gw(propagation_status)}"
+                    detail_line += f" | Propagation: {propagation_status}"
 
                 # What identifies a batch from an unanswered purchase
                 identity = []
-                if stamp.get("label"):
-                    identity.append(f"Label: {quote(stamp['label'])}")
-                if stamp.get("depth") is not None:
-                    identity.append(f"Depth: {stamp['depth']}")
-                age = stamp.get("secondsSincePurchase")
-                if isinstance(age, (int, float)):
+                if _is_text(stamp.get("label")):
+                    identity.append(f"Label: {_label(stamp['label'])}")
+                depth = _plain_depth(stamp.get("depth"))
+                if depth is not None:
+                    identity.append(f"Depth: {depth}")
+                age = _stamp_age(stamp.get("secondsSincePurchase"))
+                if age is not None:
                     identity.append(f"Purchased: {_format_age(age)} ago")
                 if identity:
                     detail_line += "\n  " + " | ".join(identity)
 
                 response_text += detail_line + "\n\n"
 
-        # Public-only hint: all stamps are shared, none owned
-        if stamps and not any(s.get("accessMode") == "owned" for s in stamps):
-            response_text += "\n💡 All stamps are public (shared). For production use with predictable capacity, configure your own wallet for dedicated stamps.\n"
+        # Public-only hint: every listed stamp is shared
+        if stamps and all(s.get("accessMode") == "shared" for s in stamps):
+            response_text += "\n💡 All stamps are public (shared): other gateway users can fill them. For production use with predictable capacity, run your own Bee node or gateway. This server sends no wallet, so it cannot upload to wallet-owned stamps.\n"
 
         # Labels of shared stamps are written by other gateway users.
-        if any(isinstance(s, dict) and s.get("label") for s in stamps or []):
+        if any(_is_text(s.get("label")) for s in stamps):
             response_text += f"\n{QUOTED_NOTE}\n"
 
-        # Contextual hints
-        if has_usable:
+        if (unreadable or no_id) and (counts["writable"] or counts["pending"]):
+            response_text += f"\n💡 {_unreadable_entries_note(unreadable, no_id)}.\n"
+
+        # Contextual hints, in health_check's order. Each recommendation
+        # matches its _next.
+        if counts["writable"]:
             response_text += _format_hints(
                 "upload_data", ["get_stamp_status", "check_stamp_health"]
             )
+        elif counts["pending"]:
+            response_text += (
+                f"\n💡 {_pending_stamp_text(counts['pending'], counts['pending_ids'])}.\n"
+            )
+            response_text += _format_hints("check_stamp_health", ["get_stamp_status"])
+        elif unreadable or no_id:
+            # An entry it cannot read may be the stamp to use: never buy.
+            response_text += (
+                f"\n💡 {_stamp_list_incomplete(unreadable, no_id)} "
+                f"{_REPEAT_TO_OPERATOR}\n"
+            )
+            response_text += _format_hints("health_check", ["check_stamp_health"])
         else:
-            response_text += _format_hints("purchase_stamp", ["get_wallet_info"])
+            if stamps:
+                text = _no_writable_stamp_text(
+                    counts["blocked"],
+                    counts["other_ids"],
+                    other_unnamed=counts["other_unnamed"],
+                )
+                # The no-valid-ID text ends with the repeat sentence's period.
+                end = "" if text.endswith(".") else "."
+                response_text += f"\n💡 {text}{end}\n"
+            response_text += _format_hints(
+                _no_writable_stamp_next(
+                    counts["blocked"], counts["other_ids"], "list_stamps"
+                ),
+                ["get_wallet_info"],
+            )
 
         return CallToolResult(content=[TextContent(type="text", text=response_text)])
 
     except RequestException as e:
-        error_msg = f"Failed to list stamps: {str(e)}"
+        error_msg = f"Failed to list stamps: {_exc_text(e)}"
         logger.error(error_msg)
         return CallToolResult(
             content=[
@@ -2307,43 +3497,39 @@ async def handle_extend_stamp(arguments: Dict[str, Any]) -> CallToolResult:
         # compares against to tell whether the extension happened.
         baseline = _stamp_baseline(clean_stamp_id)
         result = gateway_client.extend_stamp(clean_stamp_id, duration_hours)
+        # A 2xx whose answer cannot be read: the extension may have happened.
+        if not isinstance(result, dict):
+            return _ambiguous_write_result(
+                "Stamp extension",
+                _NOT_EXPECTED_FORMAT,
+                "get_stamp_status",
+                _extension_hint(baseline, duration_hours),
+            )
 
         response_text = f"✅ Stamp extended successfully!\n\n"
         response_text += f"📋 Extension Details:\n"
-        batch_id = result.get("batchID", "N/A")
-        response_text += f"   Batch ID: `{batch_id}`\n"
+        # Printed as 64 hexadecimal characters, without 0x. Without a valid
+        # ID in the answer, the requested one, marked as not confirmed.
+        batch_id = _clean_gateway_batch_id(result.get("batchID"))
+        if batch_id is not None:
+            response_text += f"   Batch ID: `{batch_id}`\n"
+        else:
+            response_text += (
+                f"   Batch ID: `{clean_stamp_id}` (requested; the gateway's answer "
+                "did not confirm it)\n"
+            )
         response_text += f"   Additional Duration: {duration_hours} hours\n"
-        response_text += f"   Status: {one_line(result.get('message', 'Extended'))}\n\n"
+        message = result.get("message")
+        status_text = one_line(message) if isinstance(message, str) else "Extended"
+        response_text += f"   Status: {status_text}\n\n"
         response_text += f"⏱️  Important: Extension takes up to 2 minutes to propagate through the blockchain.\n"
         response_text += f"🔍 Check stamp status again in about 2 minutes to see the new expiration time."
         response_text += _format_hints("check_stamp_health", ["get_stamp_status"])
 
         return CallToolResult(content=[TextContent(type="text", text=response_text)])
 
-    except ValueError as e:
-        from requests.exceptions import JSONDecodeError
-
-        if isinstance(e, JSONDecodeError):
-            # A 2xx with an unreadable body — the write probably succeeded
-            return _ambiguous_write_result(
-                "Stamp extension",
-                e,
-                "get_stamp_status",
-                _extension_hint(baseline, arguments.get("duration_hours")),
-            )
-        error_msg = f"Validation error: {str(e)}"
-        logger.error(error_msg)
-        return CallToolResult(
-            content=[
-                TextContent(
-                    type="text",
-                    text=_format_error(
-                        error_msg, retryable=False, next_tool="list_stamps"
-                    ),
-                )
-            ],
-            isError=True,
-        )
+    except PaymentRequiredError as e:
+        return _payment_required_result(e, "extend_stamp")
     except RequestException as e:
         if _is_ambiguous_write_error(e):
             return _ambiguous_write_result(
@@ -2352,7 +3538,7 @@ async def handle_extend_stamp(arguments: Dict[str, Any]) -> CallToolResult:
                 "get_stamp_status",
                 _extension_hint(baseline, arguments.get("duration_hours")),
             )
-        error_msg = _gateway_error_text(f"Failed to extend stamp: {str(e)}", e)
+        error_msg = _gateway_error_text(f"Failed to extend stamp: {_exc_text(e)}", e)
         logger.error(error_msg)
         return CallToolResult(
             content=[
@@ -2367,6 +3553,77 @@ async def handle_extend_stamp(arguments: Dict[str, Any]) -> CallToolResult:
             ],
             isError=True,
         )
+    # After RequestException on purpose: requests' JSONDecodeError is also
+    # a ValueError and must reach _is_ambiguous_write_error.
+    except ValueError as e:
+        error_msg = f"Validation error: {str(e)}"
+        logger.error(error_msg)
+        return CallToolResult(
+            content=[
+                TextContent(
+                    type="text",
+                    text=_format_error(
+                        error_msg, retryable=False, next_tool="list_stamps"
+                    ),
+                )
+            ],
+            isError=True,
+        )
+
+
+def _is_unreadable_body(e: Exception) -> bool:
+    """requests' own error for a body it cannot parse (mocked clients)."""
+    from requests.exceptions import JSONDecodeError
+
+    return isinstance(e, JSONDecodeError)
+
+
+def _upload_outcome_unknown(
+    cause: Union[Exception, str], sign: Optional[str]
+) -> CallToolResult:
+    """An upload whose answer cannot be used: it may have completed.
+
+    The reference is unknown and cannot be looked up, so the result says
+    so and does not tell the agent to upload again: a second upload uses
+    stamp capacity again, and a signed one makes a second signed document."""
+    if isinstance(cause, (GatewayAnswerUnreadable, str)):
+        reason = cause
+    else:
+        reason = "The gateway's answer could not be read: it is not valid JSON"
+    msg = (
+        f"Upload outcome unknown. {_as_sentence(reason)}\n\n"
+        "The request reached the gateway, so the upload may have completed, "
+        "but the reference is unknown. "
+    )
+    if sign:
+        msg += (
+            "Do not upload the same data again: a signed upload creates a "
+            "second signed document, and a second upload also uses stamp "
+            "capacity again. "
+        )
+    else:
+        msg += (
+            "Swarm addresses content by its hash, so uploading the same data "
+            "again normally returns the same reference. A second upload also "
+            "uses stamp capacity again. "
+        )
+    msg += "Call check_stamp_health to check that the stamp still has capacity."
+    logger.error(msg)
+    return CallToolResult(
+        content=[
+            TextContent(
+                type="text",
+                text=_format_error(
+                    msg, retryable=False, next_tool="check_stamp_health"
+                ),
+            )
+        ],
+        isError=True,
+    )
+
+
+# Gateway error codes for a signed upload when the notary is off.
+_NOTARY_OFF_CODES = ("NOTARY_NOT_ENABLED", "NOTARY_NOT_CONFIGURED")
 
 
 async def handle_upload_data(arguments: Dict[str, Any]) -> CallToolResult:
@@ -2379,7 +3636,9 @@ async def handle_upload_data(arguments: Dict[str, Any]) -> CallToolResult:
             raise ValueError("Data cannot be empty")
         if not stamp_id:
             raise ValueError("Stamp ID cannot be empty")
-        content_type = arguments.get("content_type", "application/json")
+        content_type = check_content_type(
+            arguments.get("content_type", "application/json")
+        )
         sign = arguments.get("sign") or None
         if sign is not None and sign not in UPLOAD_SIGN_METHODS:
             raise ValueError(
@@ -2400,7 +3659,11 @@ async def handle_upload_data(arguments: Dict[str, Any]) -> CallToolResult:
             stamp_details = gateway_client.get_stamp_details(clean_stamp_id)
 
             # Verify it's a usable stamp
-            if not stamp_details.get("usable", False):
+            # An answer that is not an object says nothing: the upload goes
+            # ahead and the gateway checks the stamp.
+            if isinstance(stamp_details, dict) and not stamp_details.get(
+                "usable", False
+            ):
                 return CallToolResult(
                     content=[
                         TextContent(
@@ -2433,30 +3696,60 @@ async def handle_upload_data(arguments: Dict[str, Any]) -> CallToolResult:
                 raise
 
         # Proceed with upload if stamp validation passed
-        result = gateway_client.upload_data(data, clean_stamp_id, content_type, sign=sign)
+        try:
+            result = gateway_client.upload_data(
+                data, clean_stamp_id, content_type, sign=sign
+            )
+        except RequestException as e:
+            # An unreadable 2xx (or unknown status): the upload may be done.
+            if isinstance(e, GatewayAnswerUnreadable) or _is_unreadable_body(e):
+                if _is_ambiguous_write_error(e):
+                    return _upload_outcome_unknown(e, sign)
+            raise
+        reference = result.get("reference") if isinstance(result, dict) else None
+        try:
+            # 64 or 128 hexadecimal characters, a 0x prefix removed.
+            reference = validate_and_clean_swarm_reference(reference)
+        except ValueError:
+            reference = None
+        if reference is None:
+            return _upload_outcome_unknown(
+                "The gateway's answer has no valid reference", sign
+            )
 
         response_text = f"🎉 Data uploaded successfully to Swarm!\n\n"
         response_text += f"📄 Upload Details:\n"
-        response_text += f"   Size: {len(data.encode('utf-8')):,} bytes\n"
-        response_text += f"   Content Type: {content_type}\n"
+        size = len(data.encode("utf-8"))
+        if sign:
+            # The gateway stores the signed document, always as JSON, so the
+            # input size and content type do not describe what was stored.
+            response_text += f"   Size: {size:,} bytes (before signing)\n"
+            response_text += "   Content Type: application/json (signed document)\n"
+        else:
+            response_text += f"   Size: {size:,} bytes\n"
+            response_text += f"   Content Type: {content_type}\n"
         response_text += f"   Stamp Used: `{clean_stamp_id}`\n"
         if sign:
-            response_text += f"   Signing: {sign}\n"
+            response_text += f"   Signing: {sign} (requested)\n"
         response_text += f"\n🔗 Retrieval Information:\n"
-        response_text += f"   Reference Hash: `{result['reference']}`\n"
+        response_text += f"   Reference Hash: `{reference}`\n"
         response_text += f"   💡 Copy this reference hash to download your data later using the 'download_data' tool."
 
-        # Surface notary signature details when present
-        notary_info = result.get("notary") or result.get("signature")
-        if notary_info and isinstance(notary_info, dict):
-            signer = notary_info.get("signer") or notary_info.get("signerAddress")
-            if signer:
-                # A gateway field: printed on one line and capped.
-                response_text += f"\n\n🔐 Notary Signature:\n   Signer: {_gw(signer)}"
+        if sign:
+            # The gateway's upload answer has no signature fields (it is
+            # reference, message, expires_at and timing), so the result says
+            # what was requested and shows no signature details.
+            response_text += (
+                "\n\n🔐 Notary Signature:\n"
+                f"   {NOTARY_SIGNS_TEXT}\n"
+                f"   {NOTARY_NOT_CONFIRMED_TEXT}"
+            )
 
         # Add validation warning if applicable
         if stamp_validation_failed:
-            response_text += f"\nNote: {validation_error_msg}"
+            # After the signature block, the note is a paragraph of its own.
+            separator = "\n\n" if sign else "\n"
+            response_text += f"{separator}Note: {validation_error_msg}"
 
         response_text += _format_hints(
             "download_data", ["upload_data", "check_stamp_health"]
@@ -2478,9 +3771,15 @@ async def handle_upload_data(arguments: Dict[str, Any]) -> CallToolResult:
             ],
             isError=True,
         )
+    except PaymentRequiredError as e:
+        return _payment_required_result(e, "upload_data")
     except RequestException as e:
-        error_msg = _gateway_error_text(f"Failed to upload data: {str(e)}", e)
+        error_msg = _gateway_error_text(f"Failed to upload data: {_exc_text(e)}", e)
         logger.error(error_msg)
+        next_tool = _recovery_hint(e)
+        if sign and getattr(e, "gateway_code", None) in _NOTARY_OFF_CODES:
+            # get_notary_info reports whether the gateway's notary is on.
+            next_tool = "get_notary_info"
         return CallToolResult(
             content=[
                 TextContent(
@@ -2488,7 +3787,7 @@ async def handle_upload_data(arguments: Dict[str, Any]) -> CallToolResult:
                     text=_format_error(
                         error_msg,
                         retryable=_is_retryable_error(e),
-                        next_tool=_recovery_hint(e),
+                        next_tool=next_tool,
                     ),
                 )
             ],
@@ -2506,8 +3805,12 @@ def _download_not_found(reference: str) -> CallToolResult:
     """
     network = None
     try:
-        gw_resp = gateway_client.health_check().get("gateway_response") or {}
-        network = _bee_network_status(gw_resp)
+        # The same guards as health_check: a part that is not an object
+        # counts as not reported.
+        health = gateway_client.health_check()
+        gw_resp = health.get("gateway_response") if isinstance(health, dict) else None
+        if isinstance(gw_resp, dict):
+            network = _bee_network_status(gw_resp)
     except RequestException:
         pass
 
@@ -2562,6 +3865,100 @@ def _more_note(items: Sequence[Any], indent: str = "     ") -> str:
     return f"\n{indent}... and {extra} more not shown" if extra > 0 else ""
 
 
+def _chain_status_label(labels: Dict[int, str], value: Any) -> str:
+    """The label for a chain-supplied status value, or "UNKNOWN (value)"
+    through _gw when it is not a known status (an unhashable one too)."""
+    try:
+        label = labels.get(value)
+    except TypeError:
+        label = None
+    return label if label is not None else f"UNKNOWN ({_gw(value, 20)})"
+
+
+def _is_chain_hash(value: Any) -> bool:
+    """Whether a chain-supplied value is a 64-character hex hash string."""
+    return (
+        isinstance(value, str) and REFERENCE_HASH_PATTERN.fullmatch(value) is not None
+    )
+
+
+def _chain_hash(value: Any) -> str:
+    """A chain-supplied hash for printing: as is when it is 64 hex
+    characters, otherwise flattened to one capped line."""
+    return value if _is_chain_hash(value) else _gw(value, 80)
+
+
+def _lineage_banner(result: Any, queried_hash: str, max_depth: int) -> str:
+    """The INCOMPLETE banner for a get_provenance_chain result, or "".
+
+    It names each node that could not be read and each node the depth limit
+    stopped at, and ends with a "Retry:" line. A plain list (no traversal
+    status) is read from the records' own fields.
+    """
+    failed = getattr(result, "failed", None)
+    failed = dict(failed) if isinstance(failed, dict) else {}
+    for record in result:
+        read_error = getattr(record, "read_error", None)
+        if isinstance(read_error, str) and record.data_hash not in failed:
+            failed[record.data_hash] = read_error
+    unexpanded = [
+        r.data_hash for r in result if getattr(r, "expanded", True) is False
+    ]
+    scan_note = getattr(result, "scan_note", None)
+    if not isinstance(scan_note, str):
+        scan_note = None
+    if not failed and not unexpanded and scan_note is None:
+        return ""
+
+    summary = []
+    if failed:
+        n = len(failed)
+        summary.append(f"{n} {'node' if n == 1 else 'nodes'} could not be read")
+    if unexpanded:
+        n = len(unexpanded)
+        summary.append(
+            f"{n} {'node' if n == 1 else 'nodes'} not expanded (max_depth reached)"
+        )
+    if scan_note:
+        summary.append("links were read from a limited block range")
+    lines = [
+        "INCOMPLETE: this lineage is partial: " + "; ".join(summary) + ".",
+        "   Do not treat the entries below as the full provenance.",
+    ]
+    if scan_note:
+        lines.append(f"   {_gw(scan_note, 300)}")
+    items = [f"   {_chain_hash(h)}: {_gw(label, 120)}" for h, label in failed.items()]
+    items += [
+        f"   {_chain_hash(h)}: not expanded (max_depth reached)" for h in unexpanded
+    ]
+    lines.extend(items[:_MAX_LISTED])
+    more = _more_note(items, "   ")
+    if more:
+        lines.append(more.lstrip("\n"))
+
+    # Retry on a failing node, else deeper from the queried hash, else (at
+    # the max_depth ceiling) from a node the depth limit stopped at.
+    retry = "   Retry: call get_provenance_chain with swarm_hash {}"
+    if failed or scan_note:
+        retry_hash = next((h for h in failed if _is_chain_hash(h)), queried_hash)
+        lines.append(retry.format(retry_hash))
+    elif max_depth < 50:
+        retry_hash = queried_hash
+        lines.append(
+            f"   Retry: call get_provenance_chain with swarm_hash {retry_hash} "
+            f"and a max_depth larger than {max_depth}"
+        )
+    else:
+        retry_hash = next((h for h in unexpanded if _is_chain_hash(h)), queried_hash)
+        lines.append(retry.format(retry_hash))
+    if scan_note:
+        lines.append(
+            "   A retry may return the same result while the event index cannot "
+            "be built; check chain_health."
+        )
+    return "\n".join(lines)
+
+
 def _describe_download(reference: str, data: bytes) -> Tuple[str, Optional[str]]:
     """Present downloaded content as fenced, size-capped, untrusted data.
 
@@ -2587,20 +3984,34 @@ def _describe_download(reference: str, data: bytes) -> Tuple[str, Optional[str]]
             "To save it, you would need to write the bytes to a file."
         ), None
 
+    def _reject_constant(name: str) -> None:
+        # NaN and Infinity are not JSON, although Python accepts them.
+        raise ValueError(f"{name} is not valid JSON")
+
     kind = "text"
     shape = ""
     try:
-        parsed = json.loads(text)
-    except (json.JSONDecodeError, RecursionError):
+        parsed = json.loads(text, parse_constant=_reject_constant)
+    except (ValueError, RecursionError):
+        # ValueError covers JSONDecodeError, the constants above, and numbers
+        # too long for Python to convert. The content is still shown as text.
         parsed = None
     else:
         kind = "JSON"
         if isinstance(parsed, dict):
-            shape = f", object with {len(parsed)} top-level fields"
+            count = len(parsed)
+            shape = f", object with {count} top-level field{'' if count == 1 else 's'}"
         elif isinstance(parsed, list):
-            shape = f", array with {len(parsed)} items"
+            count = len(parsed)
+            shape = f", array with {count} item{'' if count == 1 else 's'}"
+        elif parsed is None:
+            shape = ", null value"
+        elif isinstance(parsed, bool):
+            shape = ", boolean value"
+        elif isinstance(parsed, str):
+            shape = ", string value"
         else:
-            shape = f", {type(parsed).__name__} value"
+            shape = ", number value"
 
     summary = (
         f"📥 Successfully downloaded {kind} data from `{reference}` "
@@ -2612,6 +4023,48 @@ def _describe_download(reference: str, data: bytes) -> Tuple[str, Optional[str]]
     return summary, fence(data, f"Swarm reference {reference}")
 
 
+_HEX64 = re.compile(r"[0-9a-fA-F]{64}")
+_HEX128 = re.compile(r"[0-9a-fA-F]{128}")
+_NOT_CHECKED = "Reference check: not checked. "
+
+
+def _reference_check(reference: Any, data: Any) -> str:
+    """One line saying whether ``data`` was checked against ``reference``.
+
+    Both values are untrusted. Content of at most one chunk is verified when
+    its single-chunk BMT address equals the reference. Every other case is
+    "not checked" with the reason, never a mismatch. When the addresses
+    differ, the reference is probably a ``/bzz`` manifest, whose address
+    differs from the content's; the text stays true when it is not.
+    """
+    if isinstance(reference, str) and _HEX128.fullmatch(reference):
+        return (
+            _NOT_CHECKED + "The reference is encrypted (128 hexadecimal "
+            "characters), and this server cannot check encrypted content."
+        )
+    if not isinstance(reference, str) or not _HEX64.fullmatch(reference):
+        return _NOT_CHECKED + "The reference is not 64 hexadecimal characters."
+    if not isinstance(data, bytes):
+        return _NOT_CHECKED + "The gateway did not return raw bytes."
+    if len(data) > bmt.CHUNK_SIZE:
+        return (
+            _NOT_CHECKED + f"The content is larger than one chunk "
+            f"({bmt.CHUNK_SIZE:,} bytes), and this server checks only "
+            "single-chunk content."
+        )
+    if bmt.chunk_address(data).hex() == reference.lower():
+        return (
+            "Reference check: verified. These bytes are the single Swarm chunk "
+            "that the reference names: their BMT chunk address was recomputed "
+            "and equals the reference."
+        )
+    return (
+        _NOT_CHECKED + "The content's chunk address does not equal the "
+        "reference. The reference is probably a manifest (/bzz upload), which "
+        "this server cannot verify (datafund/swarm_connect#499)."
+    )
+
+
 async def handle_download_data(arguments: Dict[str, Any]) -> CallToolResult:
     """Handle data download requests."""
     clean_reference = None
@@ -2620,11 +4073,12 @@ async def handle_download_data(arguments: Dict[str, Any]) -> CallToolResult:
         if not reference:
             raise ValueError("Reference is required")
 
-        # Validate and clean reference hash
-        clean_reference = validate_and_clean_reference_hash(reference)
+        # Validate and clean reference (64 hex, or 128 when encrypted)
+        clean_reference = validate_and_clean_swarm_reference(reference)
 
         result_bytes = gateway_client.download_data(clean_reference)
         summary, fenced = _describe_download(clean_reference, result_bytes)
+        summary += "\n" + _reference_check(clean_reference, result_bytes)
         content = [
             TextContent(
                 type="text",
@@ -2648,7 +4102,7 @@ async def handle_download_data(arguments: Dict[str, Any]) -> CallToolResult:
         response = getattr(e, "response", None)
         if response is not None and response.status_code == 404:
             return _download_not_found(clean_reference)
-        error_msg = f"Failed to download data: {str(e)}"
+        error_msg = f"Failed to download data: {_exc_text(e)}"
         logger.error(error_msg)
         return CallToolResult(
             content=[
@@ -2665,6 +4119,16 @@ async def handle_download_data(arguments: Dict[str, Any]) -> CallToolResult:
         )
 
 
+class _StampListUnknown(Exception):
+    """health_check: the list_stamps answer is malformed (_stamp_list)."""
+
+
+_NETWORK_DEGRADED_TEXT = (
+    "The gateway's Bee node cannot reliably reach the Swarm network: uploads "
+    "may never propagate and only data stored on this node can be downloaded."
+)
+
+
 async def handle_health_check(arguments: Dict[str, Any]) -> CallToolResult:
     """Handle health check requests with adaptive status.
 
@@ -2674,39 +4138,60 @@ async def handle_health_check(arguments: Dict[str, Any]) -> CallToolResult:
     ready = False
     recommendations = []
     next_tool = "list_stamps"
+    network_rec = None  # index of the degraded-network recommendation
 
     try:
         result = gateway_client.health_check()
 
         status = result.get("status", "unknown")
         gateway_url = result.get("gateway_url", "N/A")
-        response_time = result.get("response_time_ms", "N/A")
+        response_time = _number_in(result.get("response_time_ms"), 0, 10**9)
 
         gateway_ok = status == "healthy"
 
         if gateway_ok:
             response_text = f"✅ Gateway operational\n\n"
             response_text += f"🌐 Gateway: {gateway_url}\n"
-            if isinstance(response_time, (int, float)):
+            if response_time is not None:
                 response_text += f"⚡ Response Time: {response_time:.0f}ms\n"
         else:
             response_text = f"⚠️  Gateway issues detected\n\n"
             response_text += f"Status: {status}\n"
             response_text += f"Gateway: {gateway_url}\n"
-            if isinstance(response_time, (int, float)):
+            if response_time is not None:
                 response_text += f"Response Time: {response_time:.0f}ms\n"
             recommendations.append(
                 "Gateway not healthy — check connectivity or try again later"
             )
             next_tool = "health_check"
 
+        # Advisory only: does not change readiness
+        if is_plain_http_remote(settings.swarm_gateway_url):
+            recommendations.append(
+                "SWARM_GATEWAY_URL uses plain http to a remote host: requests and "
+                "uploads are sent unencrypted. Use https unless the gateway is on "
+                "a trusted network"
+            )
+
         # Parse payment / free-tier info from gateway response
-        gw_resp = result.get("gateway_response") or {}
-        x402 = gw_resp.get("x402") or {}
-        free_tier = x402.get("free_tier") or {}
-        rate_limit = free_tier.get("rate_limit_per_minute")
-        if rate_limit:
+        # A part that is not an object counts as not reported.
+        gw_resp = result.get("gateway_response")
+        if not isinstance(gw_resp, dict):
+            gw_resp = {}
+        x402 = gw_resp.get("x402")
+        if not isinstance(x402, dict):
+            x402 = {}
+        free_tier = x402.get("free_tier")
+        if not isinstance(free_tier, dict):
+            free_tier = {}
+        # Only a sane count says free tier; any other value counts as absent.
+        rate_limit_raw = free_tier.get("rate_limit_per_minute")
+        rate_limit = _plain_int(rate_limit_raw, 1, 10**6)
+        if rate_limit is not None:
             response_text += f"\n💰 Payment: free tier ({rate_limit} write req/min, reads unlimited)\n"
+        elif _is_plain_int(rate_limit_raw) and rate_limit_raw:
+            # An int out of range: free tier, without the count (as before).
+            response_text += "\n💰 Payment: free tier\n"
         elif x402:
             response_text += "\n💰 Payment: x402 enabled\n"
 
@@ -2723,10 +4208,10 @@ async def handle_health_check(arguments: Dict[str, Any]) -> CallToolResult:
                 f"\n🐝 Swarm network: DEGRADED ({network['summary']})\n"
                 f"   {'; '.join(network['problems'])}\n"
             )
+            network_rec = len(recommendations)
             recommendations.append(
-                "The gateway's Bee node cannot reliably reach the Swarm network: "
-                "uploads may never propagate and only data stored on this node can "
-                "be downloaded. Operator action required — retrying will not help."
+                _NETWORK_DEGRADED_TEXT + " Operator action required — retrying "
+                "will not help."
             )
         advisories = _bee_advisories(gw_resp) if gateway_ok else []
         if advisories:
@@ -2740,30 +4225,95 @@ async def handle_health_check(arguments: Dict[str, Any]) -> CallToolResult:
         total_stamps = 0
         if gateway_ok:
             try:
-                stamps_result = gateway_client.list_stamps()
-                stamps = stamps_result.get("stamps", [])
+                # The same rule as list_stamps (_stamp_list): a malformed
+                # list is unknown, never "no stamps".
+                listed = _stamp_list(gateway_client.list_stamps())
+                if listed is None:
+                    raise _StampListUnknown()
+                stamps, unreadable = listed
                 total_stamps = len(stamps)
-                usable_count = sum(1 for s in stamps if s.get("usable") is True)
+                counts = _writable_stamp_counts(stamps)
+                usable_count = counts["writable"]
+                no_id = counts["unreadable"]
 
                 stamps_info += (
-                    f"\n📋 Stamps: {usable_count} usable / {total_stamps} local\n"
+                    f"\n📋 Stamps: {usable_count} usable by this server / "
+                    f"{total_stamps} local"
                 )
+                others = []
+                if counts["pool"]:
+                    others.append(f"{counts['pool']} pool")
+                owned = counts["owned"]
+                if owned:
+                    payer = (
+                        "wallets that paid for them" if owned != 1
+                        else "wallet that paid for it"
+                    )
+                    others.append(f"{owned} owned (registered to the x402 {payer})")
+                if counts["other"]:
+                    others.append(f"{counts['other']} with another access mode")
+                if others:
+                    stamps_info += f" (usable but not by this server: {', '.join(others)})"
+                stamps_info += "\n"
+                # Named here only when a stamp to use was found; otherwise the
+                # incomplete-list recommendation names it.
+                if (unreadable or no_id) and (usable_count or counts["pending"]):
+                    stamps_info += (
+                        f"   ⚠️  {_unreadable_entries_note(unreadable, no_id)}\n"
+                    )
 
                 if usable_count > 0 and (network is None or network["ok"]):
                     ready = True
                     next_tool = "upload_data"
                 elif usable_count > 0:
-                    next_tool = None
+                    # The degraded network blocks uploads to a usable stamp.
+                    # One recommendation that agrees with _next.
+                    recommendations[network_rec] = (
+                        _NETWORK_DEGRADED_TEXT + " The gateway operator must fix "
+                        "the Bee node's network connection. Call health_check again "
+                        "after that fix, and do not upload until health_check "
+                        "shows the Swarm network as connected."
+                    )
+                    next_tool = "health_check"
+                elif counts["pending"]:
+                    recommendations.append(
+                        _pending_stamp_text(counts["pending"], counts["pending_ids"])
+                    )
+                    next_tool = "check_stamp_health"
+                elif unreadable or no_id:
+                    # An entry it cannot read may be the stamp to use: never buy.
+                    recommendations.append(
+                        f"{_stamp_list_incomplete(unreadable, no_id)} Call "
+                        "list_stamps to "
+                        f"check the stamps. {_REPEAT_TO_OPERATOR}"
+                    )
+                    next_tool = "list_stamps"
                 elif total_stamps > 0:
                     recommendations.append(
-                        f"Found {total_stamps} stamp(s) but none are usable — poll check_stamp_health, stamps take up to 2 minutes to propagate"
+                        _no_writable_stamp_text(
+                            counts["blocked"],
+                            counts["other_ids"],
+                            other_unnamed=counts["other_unnamed"],
+                        )
                     )
-                    next_tool = "purchase_stamp"
+                    next_tool = _no_writable_stamp_next(
+                        counts["blocked"], counts["other_ids"], "health_check"
+                    )
                 else:
                     recommendations.append(
                         "No stamps found — purchase one before uploading"
                     )
                     next_tool = "purchase_stamp"
+            except _StampListUnknown:
+                stamps_info += (
+                    "\n📋 Stamps: unknown (the gateway's answer is not in the "
+                    "expected format)\n"
+                )
+                recommendations.append(
+                    f"{_STAMP_LIST_UNKNOWN} Call list_stamps to check the stamps. "
+                    f"{_REPEAT_TO_OPERATOR}"
+                )
+                next_tool = "list_stamps"
             except RequestException:
                 stamps_info += "\n📋 Stamps: unable to check (gateway error)\n"
                 recommendations.append(
@@ -2772,24 +4322,18 @@ async def handle_health_check(arguments: Dict[str, Any]) -> CallToolResult:
 
         response_text += stamps_info
 
-        # Summary
-        response_text += f"\nready: {str(ready).lower()}"
-
-        if recommendations:
-            response_text += "\n_recommendations:"
-            for rec in recommendations:
-                response_text += f"\n  - {rec}"
-
-        # Chain anchoring status
+        # Chain anchoring status. Built before the summary so that its
+        # recommendations reach the _recommendations list (#212).
+        chain_text = ""
         if settings.chain_enabled:
             await _recheck_write_contract()
             if CHAIN_AVAILABLE and chain_client:
                 try:
                     chain_client.health_check()
-                    response_text += f"\n\n⛓️  Chain: {chain_client.chain} (connected)"
-                    response_text += _chain_id_lines(chain_client._provider)
-                    response_text += f"\n   Contract: {chain_client.contract_address}"
-                    response_text += f"\n   Wallet: {chain_client.address}"
+                    chain_text += f"\n\n⛓️  Chain: {chain_client.chain} (connected)"
+                    chain_text += _chain_id_lines(chain_client._provider)
+                    chain_text += f"\n   Contract: {chain_client.contract_address}"
+                    chain_text += f"\n   Wallet: {chain_client.address}"
                     # Proactive balance check — warn if wallet can't transact
                     try:
                         wallet_info = chain_client.balance()
@@ -2799,7 +4343,7 @@ async def handle_health_check(arguments: Dict[str, Any]) -> CallToolResult:
                             wallet_info.chain,
                         )
                         if guidance:
-                            response_text += guidance
+                            chain_text += guidance
                             recommendations.append(
                                 "Wallet balance too low for write operations — "
                                 "fund it before using anchor_hash or record_transform"
@@ -2809,11 +4353,11 @@ async def handle_health_check(arguments: Dict[str, Any]) -> CallToolResult:
                 except Exception as chain_err:
                     from .chain.exceptions import ChainIdMismatchError
 
-                    response_text += (
+                    chain_text += (
                         f"\n\n⛓️  Chain: {settings.chain_name} "
-                        f"(error: {_gw(chain_err, 200)})"
+                        f"(error: {_exc_text(chain_err)})"
                     )
-                    response_text += _chain_id_lines(chain_client._provider)
+                    chain_text += _chain_id_lines(chain_client._provider)
                     recommendations.append(
                         "RPC is on another chain than CHAIN_NAME — fix "
                         "CHAIN_RPC_URL / CHAIN_RPC_URLS or CHAIN_NAME"
@@ -2821,53 +4365,78 @@ async def handle_health_check(arguments: Dict[str, Any]) -> CallToolResult:
                         else "Chain anchoring enabled but RPC unreachable"
                     )
             elif CHAIN_AVAILABLE and _chain_init_error:
-                # Wallet configured, but the contract check failed
-                response_text += (
+                # Wallet configured, but the key or the contract check failed
+                chain_text += (
                     f"\n\n⛓️  Chain: {settings.chain_name} (writes disabled)\n   "
                     + _writes_disabled_text().replace("\n", "\n   ")
                 )
-                recommendations.append(
-                    "Chain writes disabled: no DataProvenance contract at the "
-                    "configured address — fix CHAIN_CONTRACT or CHAIN_NAME"
-                )
+                recommendations.append(_writes_disabled_recommendation())
             elif CHAIN_AVAILABLE:
                 # Dependencies present but no wallet → read-only mode
-                response_text += (
+                chain_text += (
                     f"\n\n⛓️  Chain: {settings.chain_name} "
                     f"(read-only, no wallet — set PROVENANCE_WALLET_KEY for write tools)"
                 )
                 try:
                     reader = await asyncio.to_thread(_chain_reader)
-                    response_text += _chain_id_lines(reader._provider)
+                    chain_text += _chain_id_lines(reader._provider)
                 except Exception as chain_err:
-                    response_text += f"\n   Chain error: {chain_err}"
+                    chain_text += f"\n   Chain error: {_exc_text(chain_err)}"
                     configured = _effective_chain_id(settings.chain_name)
                     if configured is not None:
-                        response_text += (
+                        chain_text += (
                             f"\n   Chain ID: {configured} "
                             "(configured, not verified against the RPC)"
                         )
             else:
-                response_text += "\n\n⛓️  Chain: enabled but dependencies not available"
+                chain_text += "\n\n⛓️  Chain: enabled but dependencies not available"
                 recommendations.append(
                     "Reinstall with: pip install -e . (web3/eth-account should be included)"
                 )
 
+        # Summary
+        response_text += f"\nready: {str(ready).lower()}"
+
+        if recommendations:
+            response_text += "\n_recommendations:"
+            for rec in recommendations:
+                response_text += f"\n  - {rec}"
+
+        response_text += chain_text
+
         # Gateway status
         response_text += f"\n_gateway: {gateway_url} ({'connected' if gateway_ok else 'unreachable'})"
 
-        if next_tool:
-            response_text += f"\n\n_next: {next_tool}"
-        else:
-            response_text += "\n"
+        response_text += f"\n\n_next: {next_tool}"
         response_text += f"\n_related: list_stamps, purchase_stamp, get_wallet_info"
 
         return CallToolResult(content=[TextContent(type="text", text=response_text)])
 
+    except GatewayAnswerUnreadable as e:
+        # The gateway answered: the connection works, the answer does not.
+        gateway_url = url_without_userinfo(settings.swarm_gateway_url)
+        error_msg = (
+            f"❌ Gateway answer unreadable\n\nError: {str(e)}\n"
+            f"Gateway: {gateway_url}\n\n"
+            "The gateway answered, but this server cannot read the answer. Call "
+            "health_check again; if this repeats, report it to the gateway operator."
+        )
+        logger.error(f"Health check failed: {str(e)}")
+        return CallToolResult(
+            content=[
+                TextContent(
+                    type="text",
+                    text=_format_error(
+                        error_msg, retryable=True, next_tool="health_check"
+                    ),
+                )
+            ],
+            isError=True,
+        )
     except RequestException as e:
-        gateway_url = settings.swarm_gateway_url
+        gateway_url = url_without_userinfo(settings.swarm_gateway_url)
         error_msg = f"❌ Connection failed!\n\n"
-        error_msg += f"Error: {str(e)}\n"
+        error_msg += f"Error: {_exc_text(e)}\n"
         error_msg += f"Gateway: {gateway_url}\n\n"
         error_msg += f"🔧 Troubleshooting:\n"
         error_msg += f"   • Check if the gateway server is running\n"
@@ -2890,6 +4459,37 @@ async def handle_health_check(arguments: Dict[str, Any]) -> CallToolResult:
         )
 
 
+def _health_entries(title: str, entries: Any) -> str:
+    """The Errors or Warnings section of check_stamp_health. Only text
+    fields are printed: a code of another type shows as ?, a message or
+    suggestion of another type is left out."""
+    if isinstance(entries, list) and not entries:
+        return ""
+    text = f"{title}:\n"
+    if not isinstance(entries, list):
+        return text + f"   [?] The {title.lower()} list is not in the expected format\n"
+    for entry in entries:
+        if not isinstance(entry, dict):
+            text += "   [?] An entry is not in the expected format\n"
+            continue
+        code = entry.get("code", "?")
+        code = one_line(code, 40) if isinstance(code, str) else "?"
+        text += f"   [{code}] {_gw_text(entry.get('message', ''), 500)}\n"
+        if _is_text(entry.get("suggestion")):
+            text += f"   → {one_line(entry['suggestion'], 500)}\n"
+    return text
+
+
+def _error_list_unreadable(errors: Any) -> bool:
+    """Whether check_stamp_health cannot read every error code: the list is
+    not a list, or an entry is not an object with a text code."""
+    if not isinstance(errors, list):
+        return True
+    return any(
+        not isinstance(e, dict) or not isinstance(e.get("code"), str) for e in errors
+    )
+
+
 async def handle_check_stamp_health(arguments: Dict[str, Any]) -> CallToolResult:
     """Handle stamp health check requests."""
     try:
@@ -2899,80 +4499,143 @@ async def handle_check_stamp_health(arguments: Dict[str, Any]) -> CallToolResult
 
         clean_stamp_id = validate_and_clean_stamp_id(stamp_id)
         result = gateway_client.check_stamp_health(clean_stamp_id)
+        if not isinstance(result, dict):
+            response_text = (
+                f"⚠️  Stamp {clean_stamp_id[:16]}...: {_NOT_EXPECTED_FORMAT}, so "
+                "its upload readiness is unknown. Check it in list_stamps.\n"
+            )
+            response_text += _format_hints("list_stamps", ["get_stamp_status"])
+            return CallToolResult(
+                content=[TextContent(type="text", text=response_text)]
+            )
 
-        can_upload = result.get("can_upload", False)
+        # Only a real True counts: a string such as "false" is not a yes. A
+        # value that is not a bool (missing included) leaves it unknown.
+        can_upload = result.get("can_upload") is True
+        readiness_unknown = not isinstance(result.get("can_upload"), bool)
+        # Null lists count as empty, as before #270.
         errors = result.get("errors", [])
+        if errors is None:
+            errors = []
         warnings = result.get("warnings", [])
+        if warnings is None:
+            warnings = []
         status = result.get("status", {})
 
         if can_upload:
             response_text = f"✅ Stamp {clean_stamp_id[:16]}... is healthy and ready for uploads.\n\n"
+        elif readiness_unknown:
+            response_text = (
+                f"⚠️  Stamp {clean_stamp_id[:16]}...: upload readiness is unknown, "
+                f"because {_NOT_EXPECTED_FORMAT}.\n\n"
+            )
         else:
             response_text = (
                 f"❌ Stamp {clean_stamp_id[:16]}... cannot be used for uploads.\n\n"
             )
 
-        if errors:
-            response_text += "Errors:\n"
-            for err in errors:
-                response_text += (
-                    f"   [{one_line(err.get('code', '?'), 40)}] "
-                    f"{one_line(err.get('message', ''), 500)}\n"
-                )
-                if err.get("suggestion"):
-                    response_text += f"   → {one_line(err['suggestion'], 500)}\n"
+        response_text += _health_entries("Errors", errors)
+        response_text += _health_entries("Warnings", warnings)
 
-        if warnings:
-            response_text += "Warnings:\n"
-            for warn in warnings:
-                response_text += (
-                    f"   [{one_line(warn.get('code', '?'), 40)}] "
-                    f"{one_line(warn.get('message', ''), 500)}\n"
-                )
-                if warn.get("suggestion"):
-                    response_text += f"   → {one_line(warn['suggestion'], 500)}\n"
+        # The utilization the Utilization line and the propagation check
+        # use: only a number from 0 to 100.
+        percent = None
+        utilization = None
+        if isinstance(status, dict):
+            utilization = status.get("utilizationPercent")
+            percent = _number_in(utilization, 0, 100)
+        elif status:
+            response_text += "\nStatus: not in the expected format\n"
+            status = {}
 
         if status:
             response_text += f"\nStatus:\n"
-            if status.get("utilizationPercent") is not None:
-                response_text += f"   Utilization: {status['utilizationPercent']}% ({_gw(status.get('utilizationStatus', 'unknown'))})\n"
-            if status.get("batchTTL") is not None:
-                ttl = status["batchTTL"]
-                response_text += f"   TTL: {ttl:,} seconds ({ttl/86400:.1f} days)\n"
-            if status.get("expectedExpiration"):
+            if utilization is not None:
+                shown = f"{percent}%" if percent is not None else "N/A"
+                # Missing: "unknown"; null (a valid Optional) prints as before:
+                # empty. Any other type: "unknown".
+                util_status = status.get("utilizationStatus", "unknown")
+                if util_status is None:
+                    util_status = ""
+                elif isinstance(util_status, str):
+                    util_status = _gw(util_status)
+                else:
+                    util_status = "unknown"
+                response_text += f"   Utilization: {shown} ({util_status})\n"
+            # Left out when it is not a number, as when it is missing; an
+            # int out of range prints as before #270.
+            ttl = _number_in(status.get("batchTTL"), 0, MAX_TTL_SECONDS)
+            if ttl is not None:
+                response_text += f"   TTL: {_ttl_text(ttl)}\n"
+            elif _is_plain_int(status.get("batchTTL")):
+                response_text += f"   TTL: {_gw(status['batchTTL'], 40)}\n"
+            if _is_text(status.get("expectedExpiration")):
                 response_text += f"   Expires: {_gw(status['expectedExpiration'])}\n"
 
         # Propagation timing (from gateway, when available)
         propagation_status = result.get("propagationStatus")
         seconds_since = result.get("secondsSincePurchase")
-        estimated_ready = result.get("estimatedReadyAt")
+        estimated_ready = _gw_text(result.get("estimatedReadyAt"))
+        has_estimate = _is_text(result.get("estimatedReadyAt"))
 
-        if propagation_status:
+        if isinstance(propagation_status, str) and propagation_status:
             response_text += f"\nPropagation:\n"
-            response_text += f"   Status: {propagation_status}\n"
-            if seconds_since is not None:
-                response_text += f"   Purchased: {seconds_since}s ago\n"
-            if estimated_ready:
-                response_text += f"   Estimated ready: {_gw(estimated_ready)}\n"
+            response_text += f"   Status: {_gw(propagation_status, 40)}\n"
+            age = _stamp_age(seconds_since)
+            if age is not None:
+                response_text += f"   Purchased: {age}s ago\n"
+            elif _is_plain_int(seconds_since):
+                response_text += f"   Purchased: {_gw(seconds_since, 20)}\n"
+            if has_estimate:
+                response_text += f"   Estimated ready: {estimated_ready}\n"
 
         # Contextual hints based on health
         if can_upload:
             response_text += _format_hints(
                 "upload_data", ["get_stamp_status", "extend_stamp"]
             )
+        elif readiness_unknown:
+            response_text += (
+                "\n💡 Retry check_stamp_health in 15 seconds. If the same answer "
+                "repeats, call get_stamp_status to see the stamp's state."
+            )
+            response_text += _format_hints(
+                "check_stamp_health", ["list_stamps", "get_stamp_status"]
+            )
         else:
             # Detect propagation: prefer gateway field, fall back to heuristic
             is_propagating = propagation_status == "propagating"
-            if not is_propagating:
-                error_codes = {e.get("code", "") for e in errors}
-                util_pct = (status.get("utilizationPercent") or 0) if status else 0
+            # An error list the server cannot read may hide NOT_FOUND: check
+            # again rather than buy.
+            errors_unreadable = not is_propagating and _error_list_unreadable(errors)
+            if not is_propagating and not errors_unreadable:
+                # Only string codes count; an unhashable code cannot raise.
+                error_codes = {
+                    e["code"]
+                    for e in (errors if isinstance(errors, list) else [])
+                    if isinstance(e, dict) and isinstance(e.get("code"), str)
+                }
+                # A value that fails validation counts as not reported, so
+                # malformed data never leads to purchase_stamp.
+                util_pct = 0 if percent is None else percent
                 is_propagating = ("NOT_FOUND" in error_codes) or (
                     "NOT_USABLE" in error_codes and util_pct == 0
                 )
-            if is_propagating:
-                if estimated_ready:
+            if errors_unreadable:
+                response_text += (
+                    "\n💡 The gateway's error list is not in the expected format, so "
+                    "the cause is unknown. Retry check_stamp_health in 15 seconds. "
+                    "If the same answer repeats, call get_stamp_status to see the "
+                    "stamp's state."
+                )
+                response_text += _format_hints(
+                    "check_stamp_health", ["list_stamps", "get_stamp_status"]
+                )
+            elif is_propagating:
+                if has_estimate:
                     response_text += (
-                        f"\n💡 Stamp is propagating. Estimated ready at {estimated_ready}. "
+                        "\n💡 Stamp is propagating. Estimated ready at "
+                        f"{estimated_ready}. "
                         "Retry check_stamp_health in 15 seconds."
                     )
                 else:
@@ -3010,7 +4673,7 @@ async def handle_check_stamp_health(arguments: Dict[str, Any]) -> CallToolResult
                 TextContent(
                     type="text",
                     text=_format_error(
-                        f"Failed to check stamp health: {str(e)}",
+                        f"Failed to check stamp health: {_exc_text(e)}",
                         retryable=_is_retryable_error(e),
                         next_tool=_recovery_hint(e),
                     ),
@@ -3020,14 +4683,35 @@ async def handle_check_stamp_health(arguments: Dict[str, Any]) -> CallToolResult
         )
 
 
+def _wallet_text(value: Any) -> str:
+    """walletAddress for printing: only text."""
+    return _gw(value) if isinstance(value, str) else "N/A"
+
+
+def _wallet_balance(value: Any) -> str:
+    """bzzBalance for printing: text, or a number from 0 to 10**40. Null
+    (a valid Optional) prints empty, as before #270."""
+    if value is None or isinstance(value, str):
+        return _gw(value)
+    number = _number_in(value, 0, 10**40)
+    return "N/A" if number is None else _gw(number)
+
+
 async def handle_get_wallet_info(arguments: Dict[str, Any]) -> CallToolResult:
     """Handle wallet info requests."""
     try:
         result = gateway_client.get_wallet_info()
 
         response_text = f"Wallet Information:\n"
-        response_text += f"   Address: {_gw(result.get('walletAddress', 'N/A'))}\n"
-        response_text += f"   BZZ Balance: {_gw(result.get('bzzBalance', 'N/A'))}\n"
+        if isinstance(result, dict):
+            response_text += (
+                f"   Address: {_wallet_text(result.get('walletAddress', 'N/A'))}\n"
+                f"   BZZ Balance: {_wallet_balance(result.get('bzzBalance', 'N/A'))}\n"
+            )
+        else:
+            response_text += (
+                f"   The wallet details are unknown: {_NOT_EXPECTED_FORMAT}.\n"
+            )
         response_text += _format_hints("purchase_stamp", ["list_stamps"])
 
         return CallToolResult(content=[TextContent(type="text", text=response_text)])
@@ -3038,7 +4722,7 @@ async def handle_get_wallet_info(arguments: Dict[str, Any]) -> CallToolResult:
                 TextContent(
                     type="text",
                     text=_format_error(
-                        f"Failed to get wallet info: {str(e)}",
+                        f"Failed to get wallet info: {_exc_text(e)}",
                         retryable=_is_retryable_error(e),
                         next_tool=_recovery_hint(e),
                     ),
@@ -3107,7 +4791,7 @@ async def handle_chain_balance(arguments: Dict[str, Any]) -> CallToolResult:
                 TextContent(
                     type="text",
                     text=_format_error(
-                        f"Failed to get chain balance: {str(e)}",
+                        f"Failed to get chain balance: {_exc_text(e)}",
                         retryable=True,
                         next_tool="chain_health",
                     ),
@@ -3183,7 +4867,7 @@ async def handle_chain_health(arguments: Dict[str, Any]) -> CallToolResult:
 
         error_msg = f"⛓️  Chain RPC Health\n\n"
         error_msg += f"   Connected: false\n"
-        error_msg += f"   Error: {str(e)}"
+        error_msg += f"   Error: {_exc_text(e)}"
 
         return CallToolResult(
             content=[
@@ -3197,6 +4881,85 @@ async def handle_chain_health(arguments: Dict[str, Any]) -> CallToolResult:
             ],
             isError=True,
         )
+
+
+ZERO_HASH_HEX = "0" * 64
+ZERO_ADDRESS_HEX = "0x" + "0" * 40
+
+
+def _same_hash(value: Any, expected: str) -> bool:
+    """Whether a chain-supplied hash equals ``expected``, ignoring case. A
+    value that is not a 64-hex string never matches."""
+    return _is_chain_hash(value) and value.lower() == expected.lower()
+
+
+MAX_DATA_TYPE_BYTES = 64
+
+
+def _check_data_type(value: Any, name: str) -> None:
+    """Refuse a data type the contract reverts on ('Data type cannot be
+    empty', 'Data type too long'), as the SDK's validateDataType does: not
+    a string, empty or whitespace only, or more than 64 UTF-8 bytes. More
+    than 64 characters keeps its earlier message.
+
+    Raises:
+        ValueError: With the reason, for the "Validation error" result.
+    """
+    if not isinstance(value, str):
+        raise ValueError(f"{name} must be a string")
+    if not value.strip():
+        raise ValueError(f"{name} must not be empty")
+    if len(value) > MAX_DATA_TYPE_BYTES:
+        raise ValueError(f"{name} must be 64 characters or fewer")
+    size = len(value.encode("utf-8", "surrogatepass"))
+    if size > MAX_DATA_TYPE_BYTES:
+        raise ValueError(
+            f"{name} is {size} bytes (UTF-8); the contract accepts at most "
+            f"{MAX_DATA_TYPE_BYTES} bytes"
+        )
+
+
+def _check_anchor_inputs(
+    swarm_hash: str, owner: Optional[str], storage_ref: Optional[str]
+) -> None:
+    """Refuse anchor_hash input the contract reverts on or that registers
+    something other than what was asked, before any quote or transaction.
+    These are the rules of the SDK's anchor and anchorFor (#167), plus the
+    zero storage ref, which the contract accepts without linking anything.
+
+    Raises:
+        ValueError: With the reason, for the "Validation error" result.
+    """
+    if swarm_hash.lower() == ZERO_HASH_HEX:
+        raise ValueError("swarm_hash is the zero hash, which cannot be registered")
+    if owner is not None:
+        if owner.lower() == ZERO_ADDRESS_HEX:
+            raise ValueError(
+                "owner is the zero address, which cannot own a record"
+            )
+        digits = owner[2:]
+        if digits != digits.lower() and digits != digits.upper():
+            from eth_utils import is_checksum_address
+
+            if not is_checksum_address(owner):
+                raise ValueError(
+                    "owner is mixed case but its EIP-55 checksum is wrong. "
+                    "Use the checksummed form or all lowercase."
+                )
+        wallet = chain_client.address if chain_client else None
+        if _owner_matches(owner, wallet):
+            raise ValueError(
+                "owner is this server's wallet address, which cannot be its "
+                "own delegate. Use anchor_hash without owner."
+            )
+    if storage_ref is not None:
+        if storage_ref.lower() == ZERO_HASH_HEX:
+            raise ValueError(
+                "storage_ref is the zero hash, which links nothing. Omit "
+                "storage_ref or pass a real storage reference."
+            )
+        if storage_ref.lower() == swarm_hash.lower():
+            raise ValueError("storage_ref must differ from swarm_hash")
 
 
 async def handle_anchor_hash(arguments: Dict[str, Any]) -> CallToolResult:
@@ -3241,21 +5004,17 @@ async def handle_anchor_hash(arguments: Dict[str, Any]) -> CallToolResult:
         clean_hash = validate_and_clean_reference_hash(swarm_hash)
 
         data_type = arguments.get("data_type", "swarm-provenance")
-        if len(data_type) > 64:
-            raise ValueError("data_type must be 64 characters or fewer")
+        _check_data_type(data_type, "data_type")
 
-        owner = arguments.get("owner") or None
+        # Only a missing key or None means "no owner": any other value,
+        # including "", False and 0, must be a valid address.
+        owner = arguments.get("owner")
+        if owner is not None:
+            owner = validate_address_argument(owner, "owner")
         storage_ref = arguments.get("storage_ref") or None
         if storage_ref:
             storage_ref = validate_and_clean_reference_hash(storage_ref)
-        if owner and storage_ref:
-            # anchor_for has no storage ref variant: it would be dropped.
-            raise ValueError(
-                "storage_ref cannot be combined with owner: registering on "
-                "behalf of another owner does not link a storage reference. "
-                "Anchor without storage_ref, then have the owner call "
-                "set_storage_ref."
-            )
+        _check_anchor_inputs(clean_hash, owner, storage_ref)
 
         gate = await _spend_confirmation(
             "anchor_hash",
@@ -3270,7 +5029,11 @@ async def handle_anchor_hash(arguments: Dict[str, Any]) -> CallToolResult:
         if gate:
             return gate
 
-        if owner:
+        if owner and storage_ref:
+            result = await asyncio.to_thread(
+                chain_client.anchor_for, clean_hash, owner, data_type, storage_ref
+            )
+        elif owner:
             result = await asyncio.to_thread(
                 chain_client.anchor_for, clean_hash, owner, data_type
             )
@@ -3313,7 +5076,7 @@ async def handle_anchor_hash(arguments: Dict[str, Any]) -> CallToolResult:
                 TextContent(
                     type="text",
                     text=_format_error(
-                        f"Validation error: {str(e)}",
+                        f"Validation error: {_exc_text(e)}",
                         retryable=False,
                     ),
                 )
@@ -3336,28 +5099,97 @@ async def handle_anchor_hash(arguments: Dict[str, Any]) -> CallToolResult:
                 content=[
                     TextContent(
                         type="text",
-                        text=_format_error(f"Chain error: {str(e)}", retryable=False),
+                        text=_format_error(f"Chain error: {_exc_text(e)}", retryable=False),
                     )
                 ],
                 isError=True,
             )
 
         if isinstance(e, DataAlreadyRegisteredError):
-            # Intentionally NOT isError — idempotent anchoring: if the hash is
-            # already on-chain the agent should see the existing record and proceed.
-            from datetime import datetime, timezone
+            # Registration is first-come and a Swarm reference is a content
+            # address, so someone else may own the record (#164). Only a record
+            # owned by the expected owner counts as success (idempotent
+            # anchoring); any other owner is an error.
+            expected_owner = owner or chain_client.address
+            timestamp_str = _format_chain_timestamp(e.timestamp)
 
-            timestamp_str = "unknown"
-            if e.timestamp:
-                try:
-                    dt = datetime.fromtimestamp(e.timestamp, tz=timezone.utc)
-                    timestamp_str = dt.strftime("%Y-%m-%d %H:%M:%S UTC")
-                except (ValueError, OSError):
-                    timestamp_str = str(e.timestamp)
+            if not _owner_matches(e.owner, expected_owner):
+                msg = "Hash already registered on-chain by a different owner\n\n"
+                msg += f"   Swarm Hash: {clean_hash}\n"
+                msg += f"   Record owner: {_chain_address(e.owner)}\n"
+                msg += f"   Expected owner: {_chain_address(expected_owner)}\n"
+                msg += f"   Registered: {timestamp_str}\n"
+                msg += f"   Data Type: {quote(e.data_type)}\n\n"
+                msg += (
+                    "No transaction was sent. Another address owns this "
+                    "record, so owner-only tools for this hash fail for the "
+                    "expected owner. To anchor a record you own, change the "
+                    "content, upload it again, and anchor the new hash.\n\n"
+                )
+                msg += QUOTED_NOTE
+                return CallToolResult(
+                    content=[
+                        TextContent(
+                            type="text",
+                            text=_format_error(
+                                msg, retryable=False, next_tool="get_provenance"
+                            ),
+                        )
+                    ],
+                    isError=True,
+                )
 
+            if storage_ref and not _same_hash(e.storage_ref, storage_ref):
+                # The record is the expected owner's, but the requested
+                # storage ref is not linked to it: reporting success would
+                # drop the storage ref without a word (#167).
+                msg = (
+                    "Hash already registered on-chain, but the storage "
+                    "reference was not linked\n\n"
+                )
+                msg += f"   Swarm Hash: {clean_hash}\n"
+                msg += f"   Owner: {_chain_address(e.owner)}\n"
+                msg += f"   Requested storage ref: {storage_ref}\n"
+                msg += (
+                    "   Existing storage ref: "
+                    f"{_chain_hash(e.storage_ref) if e.storage_ref else 'none'}\n"
+                )
+                msg += f"   Registered: {timestamp_str}\n"
+                msg += f"   Data Type: {quote(e.data_type)}\n\n"
+                msg += (
+                    "No transaction was sent. Only the record owner can set "
+                    "a storage reference, and only once. If the record has "
+                    "none, the owner can set it with set_storage_ref. Use "
+                    "get_provenance to see the record. To link a different "
+                    "reference, change the content, upload it again, and "
+                    "anchor the new hash.\n\n"
+                )
+                msg += QUOTED_NOTE
+                return CallToolResult(
+                    content=[
+                        TextContent(
+                            type="text",
+                            text=_format_error(
+                                msg, retryable=False, next_tool="get_provenance"
+                            ),
+                        )
+                    ],
+                    isError=True,
+                )
+
+            # Not isError: the hash is already on-chain with the expected
+            # owner, so the agent sees the existing record and proceeds.
+            # Golden constraint (#167): without owner and storage_ref together,
+            # this output must stay byte-identical to the code before #167
+            # (tests/fixtures/anchor_hash_golden_167.json). Add lines only
+            # under "if owner and storage_ref".
             response_text = f"⛓️  Hash already registered on-chain\n\n"
-            response_text += f"   Swarm Hash: {e.data_hash}\n"
-            response_text += f"   Owner: {e.owner}\n"
+            response_text += f"   Swarm Hash: {clean_hash}\n"
+            response_text += f"   Owner: {_chain_address(e.owner)}\n"
+            if owner and storage_ref:
+                # The record links the requested ref (checked above). The
+                # no-owner output stays as it was.
+                response_text += f"   Storage Ref: {storage_ref}\n"
             response_text += f"   Registered: {timestamp_str}\n"
             response_text += f"   Data Type: {quote(e.data_type)}"
             response_text += f"\n\n{QUOTED_NOTE}"
@@ -3374,9 +5206,9 @@ async def handle_anchor_hash(arguments: Dict[str, Any]) -> CallToolResult:
             if _is_insufficient_funds_error(e):
                 msg = _format_insufficient_funds_error("anchor_hash", chain_client)
             else:
-                msg = f"Transaction failed: {str(e)}"
+                msg = f"Transaction failed: {_exc_text(e)}"
                 if e.tx_hash:
-                    msg += f"\n   Tx Hash: {e.tx_hash}"
+                    msg += f"\n   Tx Hash: {_exc_tx_hash(e)}"
             return CallToolResult(
                 content=[
                     TextContent(
@@ -3395,7 +5227,7 @@ async def handle_anchor_hash(arguments: Dict[str, Any]) -> CallToolResult:
                     TextContent(
                         type="text",
                         text=_format_error(
-                            f"Chain connection error: {str(e)}",
+                            f"Chain connection error: {_exc_text(e)}",
                             retryable=True,
                             next_tool="chain_health",
                         ),
@@ -3410,7 +5242,7 @@ async def handle_anchor_hash(arguments: Dict[str, Any]) -> CallToolResult:
                     TextContent(
                         type="text",
                         text=_format_error(
-                            f"Chain validation error: {str(e)}",
+                            f"Chain validation error: {_exc_text(e)}",
                             retryable=False,
                         ),
                     )
@@ -3438,7 +5270,7 @@ async def handle_anchor_hash(arguments: Dict[str, Any]) -> CallToolResult:
             content=[
                 TextContent(
                     type="text",
-                    text=_format_error(f"Chain error: {str(e)}", retryable=False),
+                    text=_format_error(f"Chain error: {_exc_text(e)}", retryable=False),
                 )
             ],
             isError=True,
@@ -3471,6 +5303,13 @@ async def handle_verify_hash(arguments: Dict[str, Any]) -> CallToolResult:
             raise ValueError("swarm_hash is required")
         clean_hash = validate_and_clean_reference_hash(swarm_hash)
 
+        # Only a missing key or None means "no expected owner".
+        expected_owner = arguments.get("expected_owner")
+        if expected_owner is not None:
+            expected_owner = validate_address_argument(
+                expected_owner, "expected_owner"
+            )
+
         from .chain.exceptions import DataNotRegisteredError
 
         try:
@@ -3481,24 +5320,38 @@ async def handle_verify_hash(arguments: Dict[str, Any]) -> CallToolResult:
             is_registered = False
 
         if is_registered and record:
-            from datetime import datetime, timezone
+            timestamp_str = _format_chain_timestamp(record.timestamp)
 
-            timestamp_str = "unknown"
-            if record.timestamp:
-                try:
-                    dt = datetime.fromtimestamp(record.timestamp, tz=timezone.utc)
-                    timestamp_str = dt.strftime("%Y-%m-%d %H:%M:%S UTC")
-                except (ValueError, OSError):
-                    timestamp_str = str(record.timestamp)
+            if expected_owner and not _owner_matches(record.owner, expected_owner):
+                msg = "Owner mismatch: the hash is registered to a different owner\n\n"
+                msg += f"   Swarm Hash: {clean_hash}\n"
+                msg += f"   Record owner: {_chain_address(record.owner)}\n"
+                msg += f"   Expected owner: {expected_owner}\n"
+                msg += f"   Registered: {timestamp_str}\n"
+                msg += f"   Data Type: {quote(record.data_type)}\n\n"
+                msg += QUOTED_NOTE
+                return CallToolResult(
+                    content=[
+                        TextContent(
+                            type="text",
+                            text=_format_error(
+                                msg, retryable=False, next_tool="get_provenance"
+                            ),
+                        )
+                    ],
+                    isError=True,
+                )
 
             response_text = f"⛓️  Verified — hash IS registered on-chain\n\n"
             response_text += f"   Swarm Hash: {clean_hash}\n"
-            response_text += f"   Owner: {record.owner}\n"
+            response_text += f"   Owner: {_chain_address(record.owner)}\n"
+            if expected_owner:
+                response_text += "   Expected owner: matches\n"
             response_text += f"   Registered: {timestamp_str}\n"
             response_text += f"   Data Type: {quote(record.data_type)}\n"
-            response_text += f"   Status: {record.status.name}"
+            response_text += f"   Status: {_gw(record.status.name, 20)}"
             if record.storage_ref:
-                response_text += f"\n   Storage Ref: {record.storage_ref}"
+                response_text += f"\n   Storage Ref: {_chain_hash(record.storage_ref)}"
             response_text += f"\n\n{QUOTED_NOTE}"
             response_text += _format_hints(
                 "download_data", ["anchor_hash", "health_check"]
@@ -3517,7 +5370,7 @@ async def handle_verify_hash(arguments: Dict[str, Any]) -> CallToolResult:
             content=[
                 TextContent(
                     type="text",
-                    text=_format_error(f"Validation error: {str(e)}", retryable=False),
+                    text=_format_error(f"Validation error: {_exc_text(e)}", retryable=False),
                 )
             ],
             isError=True,
@@ -3535,7 +5388,7 @@ async def handle_verify_hash(arguments: Dict[str, Any]) -> CallToolResult:
                 TextContent(
                     type="text",
                     text=_format_error(
-                        f"Chain error: {str(e)}",
+                        f"Chain error: {_exc_text(e)}",
                         retryable=is_conn_error,
                         next_tool="chain_health" if is_conn_error else None,
                     ),
@@ -3573,33 +5426,23 @@ async def handle_get_provenance(arguments: Dict[str, Any]) -> CallToolResult:
 
         record = await asyncio.to_thread(_chain_reader().get, clean_hash)
 
-        from datetime import datetime, timezone
-
-        timestamp_str = "unknown"
-        if record.timestamp:
-            try:
-                dt = datetime.fromtimestamp(record.timestamp, tz=timezone.utc)
-                timestamp_str = dt.strftime("%Y-%m-%d %H:%M:%S UTC")
-            except (ValueError, OSError):
-                timestamp_str = str(record.timestamp)
+        timestamp_str = _format_chain_timestamp(record.timestamp)
 
         status_labels = {
             0: "ACTIVE — data is live and accessible",
             1: "RESTRICTED — data access is restricted",
             2: "DELETED — data marked as deleted",
         }
-        status_text = status_labels.get(
-            record.status.value, f"UNKNOWN ({record.status.value})"
-        )
+        status_text = _chain_status_label(status_labels, record.status.value)
 
         response_text = f"⛓️  Provenance Record\n\n"
         response_text += f"   Swarm Hash: {clean_hash}\n"
-        response_text += f"   Owner: {record.owner}\n"
+        response_text += f"   Owner: {_chain_address(record.owner)}\n"
         response_text += f"   Registered: {timestamp_str}\n"
         response_text += f"   Data Type: {quote(record.data_type)}\n"
         response_text += f"   Status: {status_text}"
         if record.storage_ref:
-            response_text += f"\n   Storage Ref: {record.storage_ref}"
+            response_text += f"\n   Storage Ref: {_chain_hash(record.storage_ref)}"
 
         if record.transformations:
             response_text += f"\n\n   Transformations ({len(record.transformations)}):"
@@ -3610,7 +5453,7 @@ async def handle_get_provenance(arguments: Dict[str, Any]) -> CallToolResult:
         if record.accessors:
             response_text += f"\n\n   Accessors ({len(record.accessors)}):"
             for addr in record.accessors[:_MAX_LISTED]:
-                response_text += f"\n     - {addr}"
+                response_text += f"\n     - {_chain_address(addr)}"
             response_text += _more_note(record.accessors)
 
         response_text += f"\n\n{QUOTED_NOTE}"
@@ -3623,7 +5466,7 @@ async def handle_get_provenance(arguments: Dict[str, Any]) -> CallToolResult:
             content=[
                 TextContent(
                     type="text",
-                    text=_format_error(f"Validation error: {str(e)}", retryable=False),
+                    text=_format_error(f"Validation error: {_exc_text(e)}", retryable=False),
                 )
             ],
             isError=True,
@@ -3657,7 +5500,7 @@ async def handle_get_provenance(arguments: Dict[str, Any]) -> CallToolResult:
                 TextContent(
                     type="text",
                     text=_format_error(
-                        f"Chain error: {str(e)}",
+                        f"Chain error: {_exc_text(e)}",
                         retryable=is_conn_error,
                         next_tool="chain_health" if is_conn_error else None,
                     ),
@@ -3803,7 +5646,7 @@ async def handle_record_transform(arguments: Dict[str, Any]) -> CallToolResult:
                 TextContent(
                     type="text",
                     text=_format_error(
-                        f"Validation error: {str(e)}",
+                        f"Validation error: {_exc_text(e)}",
                         retryable=False,
                     ),
                 )
@@ -3824,14 +5667,14 @@ async def handle_record_transform(arguments: Dict[str, Any]) -> CallToolResult:
                 content=[
                     TextContent(
                         type="text",
-                        text=_format_error(f"Chain error: {str(e)}", retryable=False),
+                        text=_format_error(f"Chain error: {_exc_text(e)}", retryable=False),
                     )
                 ],
                 isError=True,
             )
 
         if isinstance(e, TransformationAlreadyExistsError):
-            # Intentionally NOT isError — idempotent, same as anchor_hash
+            # Intentionally NOT isError: recording the same link again is idempotent.
             response_text = f"⛓️  Transformation already recorded on-chain\n\n"
             response_text += f"   Original: {e.original_hash}\n"
             response_text += f"   Transformed: {e.new_hash}\n"
@@ -3865,9 +5708,9 @@ async def handle_record_transform(arguments: Dict[str, Any]) -> CallToolResult:
             if _is_insufficient_funds_error(e):
                 msg = _format_insufficient_funds_error("record_transform", chain_client)
             else:
-                msg = f"Transaction failed: {str(e)}"
+                msg = f"Transaction failed: {_exc_text(e)}"
                 if e.tx_hash:
-                    msg += f"\n   Tx Hash: {e.tx_hash}"
+                    msg += f"\n   Tx Hash: {_exc_tx_hash(e)}"
             return CallToolResult(
                 content=[
                     TextContent(
@@ -3886,7 +5729,7 @@ async def handle_record_transform(arguments: Dict[str, Any]) -> CallToolResult:
                     TextContent(
                         type="text",
                         text=_format_error(
-                            f"Chain connection error: {str(e)}",
+                            f"Chain connection error: {_exc_text(e)}",
                             retryable=True,
                             next_tool="chain_health",
                         ),
@@ -3901,7 +5744,7 @@ async def handle_record_transform(arguments: Dict[str, Any]) -> CallToolResult:
                     TextContent(
                         type="text",
                         text=_format_error(
-                            f"Chain validation error: {str(e)}",
+                            f"Chain validation error: {_exc_text(e)}",
                             retryable=False,
                         ),
                     )
@@ -3929,7 +5772,7 @@ async def handle_record_transform(arguments: Dict[str, Any]) -> CallToolResult:
             content=[
                 TextContent(
                     type="text",
-                    text=_format_error(f"Chain error: {str(e)}", retryable=False),
+                    text=_format_error(f"Chain error: {_exc_text(e)}", retryable=False),
                 )
             ],
             isError=True,
@@ -3998,8 +5841,7 @@ async def handle_record_merge_transform(arguments: Dict[str, Any]) -> CallToolRe
             raise ValueError("description must be 256 characters or fewer")
 
         new_data_type = arguments.get("new_data_type", "merged")
-        if len(new_data_type) > 64:
-            raise ValueError("new_data_type must be 64 characters or fewer")
+        _check_data_type(new_data_type, "new_data_type")
 
         gate = await _spend_confirmation(
             "record_merge_transform",
@@ -4058,7 +5900,7 @@ async def handle_record_merge_transform(arguments: Dict[str, Any]) -> CallToolRe
                 TextContent(
                     type="text",
                     text=_format_error(
-                        f"Validation error: {str(e)}",
+                        f"Validation error: {_exc_text(e)}",
                         retryable=False,
                     ),
                 )
@@ -4078,7 +5920,7 @@ async def handle_record_merge_transform(arguments: Dict[str, Any]) -> CallToolRe
                 content=[
                     TextContent(
                         type="text",
-                        text=_format_error(f"Chain error: {str(e)}", retryable=False),
+                        text=_format_error(f"Chain error: {_exc_text(e)}", retryable=False),
                     )
                 ],
                 isError=True,
@@ -4103,9 +5945,9 @@ async def handle_record_merge_transform(arguments: Dict[str, Any]) -> CallToolRe
                     "record_merge_transform", chain_client
                 )
             else:
-                msg = f"Transaction failed: {str(e)}"
+                msg = f"Transaction failed: {_exc_text(e)}"
                 if e.tx_hash:
-                    msg += f"\n   Tx Hash: {e.tx_hash}"
+                    msg += f"\n   Tx Hash: {_exc_tx_hash(e)}"
             return CallToolResult(
                 content=[
                     TextContent(
@@ -4124,7 +5966,7 @@ async def handle_record_merge_transform(arguments: Dict[str, Any]) -> CallToolRe
                     TextContent(
                         type="text",
                         text=_format_error(
-                            f"Chain connection error: {str(e)}",
+                            f"Chain connection error: {_exc_text(e)}",
                             retryable=True,
                             next_tool="chain_health",
                         ),
@@ -4139,7 +5981,7 @@ async def handle_record_merge_transform(arguments: Dict[str, Any]) -> CallToolRe
                     TextContent(
                         type="text",
                         text=_format_error(
-                            f"Chain validation error: {str(e)}",
+                            f"Chain validation error: {_exc_text(e)}",
                             retryable=False,
                         ),
                     )
@@ -4167,7 +6009,7 @@ async def handle_record_merge_transform(arguments: Dict[str, Any]) -> CallToolRe
             content=[
                 TextContent(
                     type="text",
-                    text=_format_error(f"Chain error: {str(e)}", retryable=False),
+                    text=_format_error(f"Chain error: {_exc_text(e)}", retryable=False),
                 )
             ],
             isError=True,
@@ -4220,11 +6062,16 @@ async def handle_get_provenance_chain(arguments: Dict[str, Any]) -> CallToolResu
                 content=[TextContent(type="text", text=response_text)]
             )
 
-        from datetime import datetime, timezone
+        banner = _lineage_banner(chain_records, clean_hash, max_depth)
 
         response_text = f"⛓️  Provenance Chain ({len(chain_records)} "
         response_text += f"{'entry' if len(chain_records) == 1 else 'entries'})\n"
 
+        status_labels = {
+            0: "ACTIVE",
+            1: "RESTRICTED",
+            2: "DELETED",
+        }
         for i, record in enumerate(chain_records):
             if len(response_text) > _MAX_CHAIN_TEXT:
                 response_text += (
@@ -4233,41 +6080,55 @@ async def handle_get_provenance_chain(arguments: Dict[str, Any]) -> CallToolResu
                     "hash for its full record."
                 )
                 break
-            indent = "  " * i
-            prefix = "└─ " if i > 0 else ""
 
-            timestamp_str = "unknown"
-            if record.timestamp:
-                try:
-                    dt = datetime.fromtimestamp(record.timestamp, tz=timezone.utc)
-                    timestamp_str = dt.strftime("%Y-%m-%d %H:%M:%S UTC")
-                except (ValueError, OSError):
-                    timestamp_str = str(record.timestamp)
+            node = _chain_hash(record.data_hash)
+            status_text = _chain_status_label(status_labels, record.status.value)
 
-            status_labels = {
-                0: "ACTIVE",
-                1: "RESTRICTED",
-                2: "DELETED",
-            }
-            status_text = status_labels.get(
-                record.status.value, f"UNKNOWN ({record.status.value})"
+            response_text += f"\n\n{node}\n" if i else f"\n{node}\n"
+            response_text += f"   Owner: {_chain_address(record.owner)}\n"
+            response_text += (
+                f"   Registered: {_format_chain_timestamp(record.timestamp)}\n"
             )
+            response_text += f"   Type: {quote(record.data_type)}\n"
+            response_text += f"   Status: {status_text}"
 
-            response_text += f"\n{indent}{prefix}{record.data_hash}\n"
-            response_text += f"{indent}   Owner: {record.owner}\n"
-            response_text += f"{indent}   Registered: {timestamp_str}\n"
-            response_text += f"{indent}   Type: {quote(record.data_type)}\n"
-            response_text += f"{indent}   Status: {status_text}"
+            parents = getattr(record, "parents", None)
+            if isinstance(parents, list):
+                shown = ", ".join(_chain_hash(p) for p in parents[:_MAX_LISTED])
+                response_text += f"\n   Parents: {shown or 'none'}"
+                response_text += _more_note(parents, "   ")
 
             if record.transformations:
                 for t in record.transformations[:_MAX_LISTED]:
-                    response_text += f"\n{indent}   Transform: {quote(t.description)}"
-                response_text += _more_note(record.transformations, indent + "   ")
+                    child = getattr(t, "new_data_hash", None)
+                    if isinstance(child, str) and child:
+                        response_text += (
+                            f"\n   Edge: {node} -> {_chain_hash(child)}: "
+                            f"{quote(t.description)}"
+                        )
+                    else:
+                        response_text += (
+                            f"\n   Transform (child hash not recorded): "
+                            f"{quote(t.description)}"
+                        )
+                response_text += _more_note(record.transformations, "   ")
+
+            read_error = getattr(record, "read_error", None)
+            if isinstance(read_error, str):
+                response_text += f"\n   Read error: {_gw(read_error, 120)}"
+            if getattr(record, "expanded", True) is False:
+                response_text += "\n   Not expanded: max_depth reached"
 
         response_text += f"\n\n{QUOTED_NOTE}"
-        response_text += _format_hints(
-            "get_provenance", ["download_data", "record_transform"]
-        )
+        if banner:
+            response_text = banner + "\n\n" + response_text
+            response_text += _format_hints(
+                "get_provenance_chain", ["get_provenance", "chain_health"]
+            )
+        else:
+            response_text += _format_hints(
+                "get_provenance", ["download_data", "record_transform"]
+            )
 
         return CallToolResult(content=[TextContent(type="text", text=response_text)])
 
@@ -4276,7 +6137,7 @@ async def handle_get_provenance_chain(arguments: Dict[str, Any]) -> CallToolResu
             content=[
                 TextContent(
                     type="text",
-                    text=_format_error(f"Validation error: {str(e)}", retryable=False),
+                    text=_format_error(f"Validation error: {_exc_text(e)}", retryable=False),
                 )
             ],
             isError=True,
@@ -4294,7 +6155,7 @@ async def handle_get_provenance_chain(arguments: Dict[str, Any]) -> CallToolResu
                 TextContent(
                     type="text",
                     text=_format_error(
-                        f"Chain error: {str(e)}",
+                        f"Chain error: {_exc_text(e)}",
                         retryable=is_conn_error,
                         next_tool="chain_health" if is_conn_error else None,
                     ),
@@ -4395,7 +6256,7 @@ async def handle_set_storage_ref(arguments: Dict[str, Any]) -> CallToolResult:
             content=[
                 TextContent(
                     type="text",
-                    text=_format_error(f"Validation error: {str(e)}", retryable=False),
+                    text=_format_error(f"Validation error: {_exc_text(e)}", retryable=False),
                 )
             ],
             isError=True,
@@ -4413,7 +6274,7 @@ async def handle_set_storage_ref(arguments: Dict[str, Any]) -> CallToolResult:
                 content=[
                     TextContent(
                         type="text",
-                        text=_format_error(f"Chain error: {str(e)}", retryable=False),
+                        text=_format_error(f"Chain error: {_exc_text(e)}", retryable=False),
                     )
                 ],
                 isError=True,
@@ -4423,7 +6284,8 @@ async def handle_set_storage_ref(arguments: Dict[str, Any]) -> CallToolResult:
             response_text = f"⛓️  Storage reference already set\n\n"
             response_text += f"   Data Hash: {e.data_hash}"
             if e.existing_storage_ref:
-                response_text += f"\n   Existing Ref: {e.existing_storage_ref}"
+                existing = _chain_hash(e.existing_storage_ref)
+                response_text += f"\n   Existing Ref: {existing}"
             response_text += (
                 "\n\n   Storage references are set-once and cannot be changed."
             )
@@ -4448,9 +6310,9 @@ async def handle_set_storage_ref(arguments: Dict[str, Any]) -> CallToolResult:
             if _is_insufficient_funds_error(e):
                 msg = _format_insufficient_funds_error("set_storage_ref", chain_client)
             else:
-                msg = f"Transaction failed: {str(e)}"
+                msg = f"Transaction failed: {_exc_text(e)}"
                 if e.tx_hash:
-                    msg += f"\n   Tx Hash: {e.tx_hash}"
+                    msg += f"\n   Tx Hash: {_exc_tx_hash(e)}"
             return CallToolResult(
                 content=[
                     TextContent(
@@ -4469,7 +6331,7 @@ async def handle_set_storage_ref(arguments: Dict[str, Any]) -> CallToolResult:
                     TextContent(
                         type="text",
                         text=_format_error(
-                            f"Chain connection error: {str(e)}",
+                            f"Chain connection error: {_exc_text(e)}",
                             retryable=True,
                             next_tool="chain_health",
                         ),
@@ -4496,7 +6358,7 @@ async def handle_set_storage_ref(arguments: Dict[str, Any]) -> CallToolResult:
             content=[
                 TextContent(
                     type="text",
-                    text=_format_error(f"Chain error: {str(e)}", retryable=False),
+                    text=_format_error(f"Chain error: {_exc_text(e)}", retryable=False),
                 )
             ],
             isError=True,
@@ -4540,25 +6402,17 @@ async def handle_lookup_by_storage_ref(arguments: Dict[str, Any]) -> CallToolRes
             record = None
 
         if record:
-            from datetime import datetime, timezone
-
-            timestamp_str = "unknown"
-            if record.timestamp:
-                try:
-                    dt = datetime.fromtimestamp(record.timestamp, tz=timezone.utc)
-                    timestamp_str = dt.strftime("%Y-%m-%d %H:%M:%S UTC")
-                except (ValueError, OSError):
-                    timestamp_str = str(record.timestamp)
+            timestamp_str = _format_chain_timestamp(record.timestamp)
 
             response_text = (
                 f"⛓️  Found — storage reference is linked to a provenance record\n\n"
             )
             response_text += f"   Storage Ref: {clean_ref}\n"
-            response_text += f"   Data Hash: {record.data_hash}\n"
-            response_text += f"   Owner: {record.owner}\n"
+            response_text += f"   Data Hash: {_chain_hash(record.data_hash)}\n"
+            response_text += f"   Owner: {_chain_address(record.owner)}\n"
             response_text += f"   Registered: {timestamp_str}\n"
             response_text += f"   Data Type: {quote(record.data_type)}\n"
-            response_text += f"   Status: {record.status.name}"
+            response_text += f"   Status: {_gw(record.status.name, 20)}"
             response_text += f"\n\n{QUOTED_NOTE}"
             response_text += _format_hints(
                 "download_data", ["get_provenance", "verify_hash"]
@@ -4577,7 +6431,7 @@ async def handle_lookup_by_storage_ref(arguments: Dict[str, Any]) -> CallToolRes
             content=[
                 TextContent(
                     type="text",
-                    text=_format_error(f"Validation error: {str(e)}", retryable=False),
+                    text=_format_error(f"Validation error: {_exc_text(e)}", retryable=False),
                 )
             ],
             isError=True,
@@ -4595,7 +6449,7 @@ async def handle_lookup_by_storage_ref(arguments: Dict[str, Any]) -> CallToolRes
                 TextContent(
                     type="text",
                     text=_format_error(
-                        f"Chain error: {str(e)}",
+                        f"Chain error: {_exc_text(e)}",
                         retryable=is_conn_error,
                         next_tool="chain_health" if is_conn_error else None,
                     ),
@@ -4634,7 +6488,7 @@ async def handle_get_notary_info(arguments: Dict[str, Any]) -> CallToolResult:
                 TextContent(
                     type="text",
                     text=_format_error(
-                        f"Failed to get notary info: {str(e)}",
+                        f"Failed to get notary info: {_exc_text(e)}",
                         retryable=_is_retryable_error(e),
                         next_tool=_recovery_hint(e),
                     ),
@@ -4658,13 +6512,16 @@ async def main():
             logger.info(
                 f"Starting {settings.mcp_server_name} v{settings.mcp_server_version}"
             )
-            logger.info(f"Gateway URL: {settings.swarm_gateway_url}")
+            logger.info(
+                "Gateway URL: %s", url_without_userinfo(settings.swarm_gateway_url)
+            )
             if settings.chain_enabled:
                 if chain_client:
                     logger.info("Chain: %s (wallet connected)", chain_client.chain)
                 elif CHAIN_AVAILABLE and _chain_init_error:
                     logger.info(
-                        "Chain: writes disabled — %s", redact_urls(_chain_init_error)
+                        "Chain: writes disabled — %s",
+                        _rpc_log_text(_chain_init_error),
                     )
                 elif CHAIN_AVAILABLE:
                     logger.info("Chain: %s (read-only, no wallet)", settings.chain_name)

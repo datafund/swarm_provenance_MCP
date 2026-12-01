@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Optional, Tuple
 
 from .exceptions import ChainSpendLimitError
-from .provider import is_transport_error
+from .provider import is_testnet_chain_id, is_transport_error
 
 GWEI = 10**9
 ETH = 10**18
@@ -43,16 +43,6 @@ DEFAULT_L1_FEE_ALLOWANCE_ETH = 0.000001
 # context variable so it follows the handler into asyncio.to_thread workers.
 ACTIVE_HOLD: contextvars.ContextVar = contextvars.ContextVar("spend_hold", default=None)
 
-# Chain ids treated as testnets; everything else gets the mainnet defaults.
-TESTNET_CHAIN_IDS = frozenset(
-    {
-        84532,  # Base Sepolia
-        11155111,  # Ethereum Sepolia
-        31337,  # Hardhat / Anvil
-        1337,  # Ganache / local dev
-    }
-)
-
 
 @dataclass(frozen=True)
 class SpendDefaults:
@@ -66,10 +56,6 @@ class SpendDefaults:
 # of transactions per session.
 MAINNET_DEFAULTS = SpendDefaults(max_fee_gwei=0.5, budget_eth=0.002, max_txs=20)
 TESTNET_DEFAULTS = SpendDefaults(max_fee_gwei=10.0, budget_eth=0.05, max_txs=500)
-
-
-def is_testnet(chain_id: int) -> bool:
-    return chain_id in TESTNET_CHAIN_IDS
 
 
 def _gwei(wei: int) -> str:
@@ -100,7 +86,8 @@ class SpendGuard:
         max_txs: Optional[int] = None,
         l1_fee_allowance_eth: Optional[float] = None,
     ):
-        self.mainnet = not is_testnet(chain_id)
+        # Testnet chain ids come from provider.py, the single source.
+        self.mainnet = not is_testnet_chain_id(chain_id)
         defaults = MAINNET_DEFAULTS if self.mainnet else TESTNET_DEFAULTS
         self.max_fee_wei = int(
             (defaults.max_fee_gwei if max_fee_gwei is None else max_fee_gwei) * GWEI
@@ -263,15 +250,19 @@ class SpendGuard:
         """Replace a reservation with the receipt's actual cost (L2 gas plus
         the L1 data fee when the receipt reports one), if known."""
         try:
-            actual = int(receipt["gasUsed"]) * int(receipt["effectiveGasPrice"])
-        except (KeyError, TypeError, ValueError):
+            figures = [int(receipt["gasUsed"]), int(receipt["effectiveGasPrice"])]
+        except (KeyError, TypeError, ValueError, OverflowError):
             return  # keep the worst case
         l1_fee = receipt.get("l1Fee") if hasattr(receipt, "get") else None
+        l1 = 0
         if l1_fee is not None:
             try:
-                actual += int(l1_fee, 16) if isinstance(l1_fee, str) else int(l1_fee)
-            except (TypeError, ValueError):
+                l1 = int(l1_fee, 16) if isinstance(l1_fee, str) else int(l1_fee)
+            except (TypeError, ValueError, OverflowError):
                 return  # unreadable: keep the worst case
+        if min(figures + [l1]) < 0:
+            return  # the endpoint's figures; a cost is never negative
+        actual = figures[0] * figures[1] + l1
         with self._lock:
             # The actual cost, even above the reservation (an L1 fee spike
             # beyond the allowance must still be counted).

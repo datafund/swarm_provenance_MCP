@@ -53,7 +53,7 @@ def main():
     parser.add_argument("--quick", action="store_true",
                        help="Run only quick smoke tests")
     parser.add_argument("--full", action="store_true",
-                       help="Run all tests including slow ones")
+                       help="Run every suite in this runner")
     parser.add_argument("--security", action="store_true",
                        help="Run only security tests")
     parser.add_argument("--performance", action="store_true",
@@ -111,20 +111,14 @@ def main():
     if args.performance or args.full:
         total_tests += 1
         if run_command(
-            base_cmd + ["tests/test_performance_regression.py", "-m", "not slow"],
+            base_cmd + [
+                "tests/test_performance_regression.py",
+                "--run-performance",
+            ],
             "Performance Baseline Tests",
             continue_on_error=True
         ):
             success_count += 1
-
-        if args.full:
-            total_tests += 1
-            if run_command(
-                base_cmd + ["tests/test_performance_regression.py", "-m", "slow"],
-                "Sustained Load Tests",
-                continue_on_error=True
-            ):
-                success_count += 1
 
     # Schema compliance
     if args.full or not args.quick:

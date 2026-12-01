@@ -430,7 +430,7 @@ MCP_INSTRUCTIONS = """
 Swarm Provenance MCP — decentralized storage with cryptographic provenance on the Swarm network.
 
 DISCLAIMER:
-This software is in beta and provided as-is, without warranties of any kind. On-chain provenance features use Base Sepolia (testnet) by default — testnet tokens have no monetary value and testnet state may be reset. Do not rely on testnet anchoring for production data integrity.
+This software is alpha and provided as-is, without warranties of any kind. On-chain provenance features use Base Sepolia (testnet) by default. Testnet tokens have no monetary value and testnet state may be reset. Do not rely on testnet anchoring for production data integrity.
 
 PAYMENT MODEL:
 This server uses the free tier by default (rate limit: 3 write requests/minute, reads unlimited). Paid x402 support is not yet integrated.
@@ -500,19 +500,29 @@ PROVENANCE RULES (critical):
 6. For the full provenance guide with examples and diagrams, read the provenance://skills resource.
 
 CHAIN WORKFLOW — store with on-chain provenance:
-health_check → purchase_stamp → check_stamp_health → upload_data → anchor_hash → verify_hash
+health_check → list_stamps (use a "Usable" stamp if there is one) → purchase_stamp
+(only if none is usable, after the user's approval) → check_stamp_health → upload_data
+→ anchor_hash (after the user's approval) → verify_hash
 
 CHAIN WORKFLOW — store with storage reference linking:
-health_check → purchase_stamp → upload_data → anchor_hash → lookup_by_storage_ref
+health_check → list_stamps (use a "Usable" stamp if there is one) → purchase_stamp
+(only if none is usable, after the user's approval) → upload_data
+→ anchor_hash (after the user's approval) → lookup_by_storage_ref
 In anchor_hash, swarm_hash is the SHA-256 of the data and storage_ref is the
 Swarm reference from upload_data. The two must differ.
 
 CHAIN WORKFLOW — record a transformation:
-upload_data (transformed data) → record_transform (original, new, description)
-→ upload_data (to Swarm) → set_storage_ref (link Swarm ref to new hash)
-→ get_provenance_chain
+upload_data (transformed data) → record_transform (original, new, description;
+after the user's approval) → upload_data (to Swarm) → set_storage_ref (link Swarm ref
+to new hash; after the user's approval) → get_provenance_chain
 set_storage_ref applies only when new is the SHA-256 of the transformed data. When
 new is the Swarm reference itself, skip it: a storage ref must differ from its hash.
+
+SPENDING: get the user's approval before purchase_stamp, extend_stamp and each
+gas-spending call (anchor_hash, record_transform, record_merge_transform,
+set_storage_ref). On mainnet, or with CHAIN_REQUIRE_CONFIRM=true, a gas-spending
+call first sends nothing and returns a quote with a quote_id: show it to the user,
+then call again with the same arguments plus confirm: true and that quote_id.
 
 COMPANION SERVERS:
 - swarm_connect gateway (required) — the FastAPI gateway this server talks to, handles Bee node communication

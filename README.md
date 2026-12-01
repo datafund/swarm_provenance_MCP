@@ -59,7 +59,33 @@ This MCP server is specifically designed for provenance data use cases, leveragi
 - Internet connection (uses public gateway by default)
 - Optional: Self-hosted `swarm_connect` gateway service (see Gateway Options below)
 
-### Setup
+### From PyPI
+
+Run the server without installing it, with [uv](https://docs.astral.sh/uv/):
+```bash
+uvx swarm-provenance-mcp
+```
+
+Or install it:
+```bash
+pip install swarm-provenance-mcp
+```
+
+To use it in Claude Desktop, put this in `claude_desktop_config.json`:
+```json
+{
+  "mcpServers": {
+    "swarm-provenance": {
+      "command": "uvx",
+      "args": ["swarm-provenance-mcp"]
+    }
+  }
+}
+```
+
+Settings go in `~/.config/swarm-provenance-mcp/.env`, as described under [Configuration](#configuration).
+
+### From source
 
 1. Clone the repository:
 ```bash

@@ -85,6 +85,8 @@ To use it in Claude Desktop, put this in `claude_desktop_config.json`:
 
 Settings go in `~/.config/swarm-provenance-mcp/.env`, as described under [Configuration](#configuration).
 
+Maintainers: the release process is in [RELEASING.md](RELEASING.md).
+
 ### From source
 
 1. Clone the repository:

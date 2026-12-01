@@ -182,7 +182,7 @@ Read from the process environment, then an env file. The env file is never taken
 - `DEFAULT_STAMP_SIZE`: Default stamp size — `small`, `medium`, or `large` (default: `small`)
 - `PAYMENT_MODE`: Gateway payment tier: `free` for the rate-limited free tier, or empty for no `X-Payment-Mode` header (default: `free`). Stripped and lower-cased; any other value fails at start-up
 - `MCP_SERVER_NAME`: Server identification (default: `swarm-provenance-mcp`)
-- `MCP_SERVER_VERSION`: Server version (default: `0.2.0`)
+- `MCP_SERVER_VERSION`: Server version (default: `0.3.0`)
 - `CHAIN_ENABLED`: Enable on-chain provenance anchoring (default: `false`)
 - `CHAIN_NAME`: Blockchain network (`base-sepolia`, `base`, or `localhost`, default: `base-sepolia`)
 - `PROVENANCE_WALLET_KEY`: Private key for chain transactions (hex, with or without 0x). Unset or empty means read-only mode. A key that is set but invalid is not read-only mode: start-up logs an ERROR (without the key) and starts with writes disabled (`_chain_init_error = WALLET_KEY_INVALID_REASON`, fix text in `_chain_init_fix`), reported by the write tools, `chain_health` and `health_check`. Use each key in one server process only: the nonce lock does not span processes, so two servers that sign with the same key can pick the same nonce (#254)

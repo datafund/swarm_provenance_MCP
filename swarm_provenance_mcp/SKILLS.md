@@ -15,7 +15,7 @@ Data provenance tracks the **origin, ownership, and transformation history** of 
 | **Swarm Storage** | Content-addressed decentralized storage | Swarm network |
 | **On-Chain Anchoring** | Immutable ownership + timestamp record | Base Sepolia (DataProvenance contract) |
 | **Transformation Lineage** | Links between original and derived data | On-chain state (contract v2 to v4) |
-| **Storage References** | Bidirectional hash ↔ storage location linking | On-chain state (contract v3 and v4) |
+| **Storage References** | Bidirectional hash ↔ storage location linking | On-chain state: read on contract v3 and v4; `set_storage_ref` needs contract v4 |
 
 **Why it matters:** Anyone can verify who stored data, when, and how it was transformed — without trusting a central authority.
 
@@ -33,7 +33,7 @@ Not every setup has all features. What you can do depends on your configuration:
 
 Check your mode: run `health_check` — it reports both gateway and chain status.
 
-> **Note:** The DataProvenance contract has four deployments on Base Sepolia, named v1 to v4 in deployment order: v1 `0x9a3c6F47B69211F05891CCb7aD33596290b9fE64`, v2 `0xD4a724CD7f5C4458cD2d884C2af6f011aC3Af80a`, v3 `0xb309dDe00819668ac74075813108659d4332D2cC` and v4 `0x3945aDfd5Df9ab2F5cB4Ca0eb3D4384CC3650322`. The `base-sepolia` default is v4. Use contract v3 or v4 with this server. On contract v1 and v2, the tools that read a record do not work: `anchor_hash`, `verify_hash`, `get_provenance`, `get_provenance_chain`, `set_storage_ref` and `lookup_by_storage_ref` ([#296](https://github.com/datafund/swarm_provenance_MCP/issues/296)).
+> **Note:** The DataProvenance contract has four deployments on Base Sepolia, named v1 to v4 in deployment order: v1 `0x9a3c6F47B69211F05891CCb7aD33596290b9fE64`, v2 `0xD4a724CD7f5C4458cD2d884C2af6f011aC3Af80a`, v3 `0xb309dDe00819668ac74075813108659d4332D2cC` and v4 `0x3945aDfd5Df9ab2F5cB4Ca0eb3D4384CC3650322`. The `base-sepolia` default is v4. Use contract v3 or v4 with this server. `set_storage_ref` needs contract v4. On contract v1 and v2, the tools that read a record do not work: `anchor_hash`, `verify_hash`, `get_provenance`, `get_provenance_chain`, `set_storage_ref` and `lookup_by_storage_ref` ([#296](https://github.com/datafund/swarm_provenance_MCP/issues/296)).
 
 ---
 

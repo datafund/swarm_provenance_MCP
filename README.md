@@ -181,7 +181,7 @@ The DataProvenance contract has four deployments on Base Sepolia. They are named
 
 The five lineage functions are `recordTransformation`, `recordMergeTransformation`, `getTransformationParents`, `getChildHashes` and `getTransformationLinks`.
 
-Use contract v3 or v4 with this server. On contract v1 and v2, the tools that read a record do not work: `anchor_hash`, `verify_hash`, `get_provenance`, `get_provenance_chain`, `set_storage_ref` and `lookup_by_storage_ref` ([#296](https://github.com/datafund/swarm_provenance_MCP/issues/296)).
+Use contract v3 or v4 with this server. `set_storage_ref` needs contract v4. On contract v1 and v2, the tools that read a record do not work: `anchor_hash`, `verify_hash`, `get_provenance`, `get_provenance_chain`, `set_storage_ref` and `lookup_by_storage_ref` ([#296](https://github.com/datafund/swarm_provenance_MCP/issues/296)).
 
 ### Upgrading from a `.env` in the repository
 

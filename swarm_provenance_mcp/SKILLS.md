@@ -51,7 +51,7 @@ These rules prevent broken on-chain records. Violating them creates data that ca
 
 ### 3. Only the owner can record transformations
 
-The wallet that anchored the original hash (or an authorized delegate) is the only one that can call `record_transform` on it. Other wallets will get a revert.
+Only the wallet that owns the original's record can call `record_transform` on it, and the original must be `ACTIVE`. A record registered with `owner` belongs to that address, not to the wallet that sent the transaction. Other wallets will get a revert.
 
 ### 4. Stamps and gas are separate payment systems
 
@@ -64,9 +64,9 @@ These are independent. Having stamps does not help with gas, and vice versa. Che
 
 One original hash can have **multiple transformations** (branching). Each transformation creates a new leaf. The structure is a directed acyclic graph (DAG), not a linear chain. Use `get_provenance_chain` to traverse the full tree.
 
-### 6. Status changes are one-way
+### 6. Restricting the original is permanent for this server
 
-When `restrict_original=true` is passed to `record_transform`, the original data status changes to RESTRICTED. This **cannot be undone**. Only restrict when you are certain the original should no longer be directly accessed.
+When `restrict_original=true` is passed to `record_transform`, the original data status changes to RESTRICTED. This server has no tool to undo it; only the owner wallet can change the status back, with a direct contract call (`setDataStatus`). Treat it as permanent unless the user plans that call. Only restrict when you are certain the original should no longer be directly accessed.
 
 ### 7. Storage references are set-once
 
@@ -151,7 +151,7 @@ Combine multiple datasets into one with verifiable provenance linking all source
 4. get_provenance_chain          → verify merge is recorded (all sources linked to merged)
 ```
 
-**Note:** All source hashes must be anchored before calling `record_merge_transform`. The merge supports 2–50 sources. The merged hash is auto-registered with the specified `new_data_type`.
+**Note:** All source hashes must be anchored, owned by the wallet and `ACTIVE` before calling `record_merge_transform`. Do not anchor the merged hash first: the contract refuses a new hash that is already registered. The merge supports 2–50 sources. The merged hash is auto-registered with the specified `new_data_type`.
 
 ### E: Store and Anchor with Storage Reference
 
@@ -299,7 +299,7 @@ If the output starts with `INCOMPLETE`, the lineage is partial. Do not treat it 
 | "too few sources" on `record_merge_transform` | Fewer than 2 source hashes provided | Provide at least 2 source hashes |
 | "too many sources" on `record_merge_transform` | More than 50 source hashes provided | Split into multiple merge operations |
 | "storage reference already set" on `set_storage_ref` | Storage ref already linked to this hash | Storage refs are set-once — use `get_provenance` to see the existing ref |
-| "not owner" / "unauthorized" | Wrong wallet for this data | Only the anchoring wallet (or delegate) can transform |
+| "not owner" / "unauthorized" | Wrong wallet for this data | Only the wallet that owns the record can transform it |
 | Size exceeded (4KB) | Upload payload too large | Split or compress data before upload |
 | Gateway unreachable | Network or gateway issue | Run `health_check`, check `SWARM_GATEWAY_URL` config |
 | "outcome unknown" on `purchase_stamp`, `extend_stamp` or `upload_data` | The request reached the gateway, but no usable answer came back. The write may already have happened (`retryable: false`) | Do not repeat the write. Follow `_next`: `list_stamps` for a purchase, `get_stamp_status` for an extension, `check_stamp_health` for an upload. For an unsigned upload, the same data normally gets the same reference; never repeat a signed upload |
@@ -330,7 +330,7 @@ If the output starts with `INCOMPLETE`, the lineage is partial. Do not treat it 
 | **localhost** | Local hardhat node (chain 31337) — for development/testing with v2 contract |
 | **DataProvenance contract** | Smart contract that stores provenance records and emits `DataTransformed` events |
 | **Owner** | The wallet address that anchored a hash — has exclusive rights to record transformations |
-| **RESTRICTED status** | Irreversible status set via `restrict_original=true` — signals data should not be accessed directly |
+| **RESTRICTED status** | Status set via `restrict_original=true`; signals data should not be accessed directly. This server cannot undo it; only the owner wallet can change it back with a direct `setDataStatus` call |
 | **Owned stamp** | A stamp registered to the x402 wallet that paid for it (accessMode: "owned" in API). This server sends no wallet, so the gateway refuses its uploads to owned stamps |
 | **Pool stamp** | Gateway inventory (accessMode: "pool" in API). The gateway refuses uploads to it until someone acquires it, so this server cannot use it |
 | **Public stamp** | A stamp available to all gateway users (accessMode: "shared" in API), and the kind this server buys and uploads to. Other users can fill it, so utilization is unpredictable. For predictable capacity, run your own Bee node or gateway |

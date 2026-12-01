@@ -430,7 +430,7 @@ MCP_INSTRUCTIONS = """
 Swarm Provenance MCP — decentralized storage with cryptographic provenance on the Swarm network.
 
 DISCLAIMER:
-This software is pre-release and provided as-is, without warranties of any kind. On-chain provenance features use Base Sepolia (testnet) by default. Testnet tokens have no monetary value and testnet state may be reset. Do not rely on testnet anchoring for production data integrity.
+This software is alpha and provided as-is, without warranties of any kind. On-chain provenance features use Base Sepolia (testnet) by default. Testnet tokens have no monetary value and testnet state may be reset. Do not rely on testnet anchoring for production data integrity.
 
 PAYMENT MODEL:
 This server uses the free tier by default (rate limit: 3 write requests/minute, reads unlimited). Paid x402 support is not yet integrated.

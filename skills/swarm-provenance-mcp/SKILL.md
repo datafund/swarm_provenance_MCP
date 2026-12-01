@@ -7,16 +7,32 @@ description: Install, configure and connect the Swarm Provenance MCP server, the
 
 The Swarm Provenance MCP server (`swarm-provenance-mcp`) gives you MCP tools that store small data on Swarm through a gateway, download it again, and register hashes on the DataProvenance contract. This skill covers installation, configuration, the spending rules and the first verification. For the tool workflows, read the server's own guide, the MCP resource `provenance://skills` (see [Tool workflows](#tool-workflows)).
 
-The server is pre-release software. Stamps rent storage for a limited time (25 hours by default), so do not expect data to stay available after its stamp expires.
+## Status
 
-## Real money
+- This toolkit is **alpha** software. There are no guarantees, and refunds should not be expected. Spend small amounts, and test on the staging gateway or the free tier first.
+- Payments on the production gateway are **real USDC on Base mainnet**.
+- On-chain anchoring uses the DataProvenance contract on **Base Sepolia, a testnet**. Testnet gas has no monetary value, and a testnet has no guarantee that it or its records will last. No DataProvenance contract is deployed on Base mainnet yet, so do not present an anchor as a permanent mainnet record.
+- Swarm keeps data only while its postage stamp is valid. A new stamp bought with the default settings lasts about 25 hours. The expiry time is an estimate at the current storage price, and a stamp from the gateway's pool has whatever validity it has left. After the stamp expires, the data may no longer be retrievable.
 
-- Production x402 payments are real USDC on Base mainnet. The server's default gateway, `https://provenance-gateway.datafund.io`, is the production gateway.
+## Regulations
+
+Provenance records are evidence: a content hash, a time, a signer, and links between versions of the data. Such records can help an organization document where data came from and how it was prepared. Some EU rules ask for this kind of documentation. Examples:
+
+- The EU AI Act (Regulation (EU) 2024/1689). Article 10(2) asks for data governance practices for the training data of high-risk AI systems, including the origin of the data and how it was prepared. Article 53(1)(d) asks providers of general-purpose AI models to publish a sufficiently detailed summary of the content used for training.
+- The EU Data Act (Regulation (EU) 2023/2854), on fair access to and use of data, including data from connected products and related services. Article 33(1)(a) asks participants in data spaces to describe their datasets, including how the data was collected.
+
+Using this toolkit does not make anyone compliant with these or other laws, and this skill is not legal advice. Do not tell the user that it does.
+
+**Personal data.** Do not upload personal data without the user's explicit decision. Content on Swarm cannot be deleted on request. It stays retrievable until its stamp expires, and copies can remain after that. This makes it hard to meet the right to erasure in the GDPR (Regulation (EU) 2016/679, Article 17). An on-chain anchor stores only a hash, not the data, and the hash cannot be removed from the chain. Under the GDPR, a hash of personal data is generally still personal data, because anyone who holds the original data can link the hash to it (Article 4(5) and Recital 26; EDPB Guidelines 02/2025 on blockchain, paragraph 52).
+
+## Payments and gas
+
+- The server's default gateway, `https://provenance-gateway.datafund.io`, is the production gateway.
 - This server cannot pay x402 requests. With `PAYMENT_MODE=free` (the default) it sends `X-Payment-Mode: free` and uses the gateway's rate-limited free tier. When the gateway asks for payment (HTTP 402), the tool returns an error. From the release after v0.2.0, that error shows the payment details, is `retryable: false`, and names the Swarm Provenance CLI and SDK as the paid alternative. Do not run them to pay unless the user approves the amount. When the user approves, set a cap:
   - CLI: unless auto-pay is on, the CLI asks the user to confirm each payment in a terminal. For a non-interactive run the user approved, use `swarm-prov-upload --x402 --auto-pay --max-pay <largest approved single payment> ...` (global options before the subcommand); `--max-pay` caps each payment, not the total. `X402_ENABLED` or `X402_AUTO_PAY` in the environment or a `.env` file turns payment or auto-pay on without the flags, so pass `--no-x402` (or `--no-auto-pay`) unless the user approved the payment. For free use, `--free --no-x402`. The released CLI 0.12.0 cannot pay for a stamp extension (`stamps extend --duration-hours` is on its `development` branch only).
   - SDK: x402 needs version 0.7.0 or later, which has the cap `payment.maxAmount`. If npm has no 0.7.0 yet, do not pay through the SDK: 0.6.1 has no payment cap and ignores `maxAmount`.
   - The CLI and SDK skills (`skills/swarm-provenance-cli` in [swarm_provenance_CLI](https://github.com/datafund/swarm_provenance_CLI), `skills/swarm-provenance-sdk` in [swarm_provenance_SDK](https://github.com/datafund/swarm_provenance_SDK)) ship with their next releases. Until they are on the default branch, use the CLI's [docs/x402-setup.md](https://github.com/datafund/swarm_provenance_CLI/blob/main/docs/x402-setup.md) and the [SDK README](https://github.com/datafund/swarm_provenance_SDK/blob/main/README.md) as the reference.
-- Chain writes pay gas from the wallet in `PROVENANCE_WALLET_KEY`. The default chain, `base-sepolia`, is a testnet, and its gas has no monetary value. With `CHAIN_NAME=base`, gas is real ETH on Base mainnet. The `base` preset has no contract address, so it also needs `CHAIN_CONTRACT`.
+- Chain writes pay gas from the wallet in `PROVENANCE_WALLET_KEY`. The default chain is `base-sepolia`. With `CHAIN_NAME=base`, gas is real ETH on Base mainnet, and the `base` preset has no contract address, so it also needs `CHAIN_CONTRACT`.
 
 ## Safe defaults
 
@@ -162,6 +178,16 @@ Call `list_stamps` and use a stamp with Status `Usable`. Buy a stamp with `purch
 ## Step 3: anchor within the budget
 
 With `CHAIN_ENABLED=true`, a funded wallet and the caps set, call `chain_balance`, then `anchor_hash`. Get the user's approval before you call `anchor_hash`; on mainnet, follow the quote flow (see [Spending rules](#spending-rules)). `provenance://skills` explains which hash goes in `swarm_hash` and which in `storage_ref`.
+
+## Lineage
+
+Lineage records link a new data hash to its parents on-chain: a transformation links one original to one new hash, and a merge links 2 to 50 sources to one new hash. All three tools are in v0.2.0 and on `development`:
+
+- `record_transform` writes a transformation (`original_hash`, `new_hash`, `description`). It registers `new_hash` itself, so do not call `anchor_hash` on it first. `restrict_original: true` also marks the original as restricted, which cannot be undone, and sends a second transaction.
+- `record_merge_transform` writes a merge (`source_hashes`, `new_hash`, `description`, `new_data_type`). Every source must already be anchored. It needs a contract with merge support (v2); the default `base-sepolia` contract has it.
+- `get_provenance_chain` reads the lineage in both directions from any hash, up to `max_depth`. It needs no wallet and no gas. From the release after v0.2.0, each node lists its `Parents:`, and a partial result starts with `INCOMPLETE` and a `Retry:` line: do not report a partial result as the full lineage.
+
+On contracts without state-based links, `get_provenance_chain` reads event logs instead. Each lineage write spends gas, so the same rule applies as for anchoring: get the user's approval first, and follow the quote flow on mainnet. The transformation, merge and storage reference workflows are B to F in [`swarm_provenance_mcp/SKILLS.md`](../../swarm_provenance_mcp/SKILLS.md).
 
 ## Spending rules
 

@@ -95,28 +95,28 @@ def test_ecosystem_extend_stamp_takes_duration():
     assert "Add funds" not in line
 
 
-def _assert_pre_release(text):
-    assert not re.search(r"\b(beta|alpha)\b", text, re.IGNORECASE)
-    assert "pre-release" in text
+def _assert_alpha(text):
+    assert not re.search(r"\bbeta\b|pre-release", text, re.IGNORECASE)
+    assert re.search(r"\balpha\b", text, re.IGNORECASE)
 
 
 @pytest.mark.parametrize("doc", [SKILLS, SKILL, AGENTS], ids=lambda p: p.name)
 def test_one_maturity_label(doc):
-    _assert_pre_release(doc.read_text(encoding="utf-8"))
+    _assert_alpha(doc.read_text(encoding="utf-8"))
 
 
 def test_readme_banner_uses_the_same_maturity_label():
-    # The banner is the first block quote; the pyproject classifier keeps
-    # its fixed "Alpha" vocabulary.
+    # The banner is the first block quote; it matches the pyproject
+    # "3 - Alpha" classifier.
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     banner = readme.split("\n\n")[2]
     assert banner.startswith("> ")
-    _assert_pre_release(banner)
+    _assert_alpha(banner)
 
 
 def test_mcp_instructions_use_the_same_maturity_label():
     # Agents receive MCP_INSTRUCTIONS in the initialize handshake.
-    _assert_pre_release(srv.MCP_INSTRUCTIONS)
+    _assert_alpha(srv.MCP_INSTRUCTIONS)
 
 
 def test_skill_front_matter():

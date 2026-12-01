@@ -2,7 +2,7 @@
 
 ## Using this package
 
-`swarm-provenance-mcp` is an MCP server that stores small data on Swarm through a `swarm_connect` gateway, downloads it by reference, and registers hashes on the DataProvenance contract (Base Sepolia by default). It is pre-release software. To install, configure and connect it, and for the spending rules, follow the skill in [`skills/swarm-provenance-mcp/SKILL.md`](skills/swarm-provenance-mcp/SKILL.md). For the tool workflows, read the MCP resource `provenance://skills` ([`swarm_provenance_mcp/SKILLS.md`](swarm_provenance_mcp/SKILLS.md)).
+`swarm-provenance-mcp` is an MCP server that stores small data on Swarm through a `swarm_connect` gateway, downloads it by reference, and registers hashes on the DataProvenance contract (Base Sepolia by default). It is alpha software. To install, configure and connect it, and for the spending rules, follow the skill in [`skills/swarm-provenance-mcp/SKILL.md`](skills/swarm-provenance-mcp/SKILL.md). For the tool workflows, read the MCP resource `provenance://skills` ([`swarm_provenance_mcp/SKILLS.md`](swarm_provenance_mcp/SKILLS.md)).
 
 Production x402 payments are real USDC on Base mainnet. This server cannot pay x402; it uses the gateway's free tier.
 
@@ -13,6 +13,7 @@ Safe defaults:
 3. Never spend without the user's explicit approval of the amount: no stamp purchase or extension (`purchase_stamp`, `extend_stamp`), no on-chain transaction (`anchor_hash`, `record_transform`, `record_merge_transform`, `set_storage_ref`) and no x402 payment with the Swarm Provenance CLI or SDK.
 4. Always set the spending caps before you enable chain writes: `CHAIN_SESSION_BUDGET_ETH`, `CHAIN_MAX_TX_PER_SESSION` and `CHAIN_MAX_FEE_GWEI`.
 5. Never put a private key in a command line, in a file in a repository, or in the conversation. `PROVENANCE_WALLET_KEY` belongs in the server's env file, `~/.config/swarm-provenance-mcp/.env` (or the absolute path in `SWARM_PROVENANCE_ENV_FILE`).
+6. Alpha software; anchoring is on Base Sepolia (testnet); see the Status and Regulations sections of the skill, including the rule on personal data.
 
 ## Working on this repository
 

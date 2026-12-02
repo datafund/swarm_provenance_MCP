@@ -1,0 +1,70 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.datafund/swarm-provenance-mcp",
+  "title": "Swarm Provenance",
+  "description": "MCP server that lets AI agents store, sign, anchor and verify data provenance on Swarm.",
+  "version": "0.3.0",
+  "websiteUrl": "https://dataprovenance.app",
+  "repository": {
+    "url": "https://github.com/datafund/swarm_provenance_MCP",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "swarm-provenance-mcp",
+      "version": "0.3.0",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "SWARM_GATEWAY_URL",
+          "description": "Provenance gateway URL",
+          "default": "https://provenance-gateway.datafund.io",
+          "isRequired": false
+        },
+        {
+          "name": "CHAIN_ENABLED",
+          "description": "Turn on the on-chain tools (verify, anchor, lineage on Base Sepolia)",
+          "default": "false",
+          "isRequired": false
+        },
+        {
+          "name": "PROVENANCE_WALLET_KEY",
+          "description": "Private key of a funded Base Sepolia wallet, needed only for chain writes",
+          "isRequired": false,
+          "isSecret": true
+        }
+      ]
+    },
+    {
+      "registryType": "oci",
+      "identifier": "ghcr.io/datafund/swarm-provenance-mcp:0.3.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "SWARM_GATEWAY_URL",
+          "description": "Provenance gateway URL",
+          "default": "https://provenance-gateway.datafund.io",
+          "isRequired": false
+        },
+        {
+          "name": "CHAIN_ENABLED",
+          "description": "Turn on the on-chain tools (verify, anchor, lineage on Base Sepolia)",
+          "default": "false",
+          "isRequired": false
+        },
+        {
+          "name": "PROVENANCE_WALLET_KEY",
+          "description": "Private key of a funded Base Sepolia wallet, needed only for chain writes",
+          "isRequired": false,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}

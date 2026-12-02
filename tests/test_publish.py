@@ -293,3 +293,67 @@ def test_release_steps_are_documented():
     text = (ROOT / "RELEASING.md").read_text()
     for step in ("pyproject.toml", "git tag", "pypi", "TestPyPI", "ghcr.io/datafund/swarm-provenance-mcp"):
         assert step in text, step
+
+
+# The MCP Registry listing (server.json) and the publish job
+
+REGISTRY_NAME = "io.github.datafund/swarm-provenance-mcp"
+
+
+@pytest.fixture(scope="module")
+def server_json():
+    import json
+    return json.loads((ROOT / "server.json").read_text())
+
+
+def _project_version():
+    match = re.search(r'(?m)^version = "([^"]+)"', (ROOT / "pyproject.toml").read_text())
+    return match.group(1)
+
+
+def test_server_json_names_the_package_version_everywhere(server_json):
+    """A release bump must update server.json too, or the registry job fails on the tag."""
+    version = _project_version()
+    assert server_json["version"] == version
+    packages = {p["registryType"]: p for p in server_json["packages"]}
+    assert set(packages) == {"pypi", "oci"}
+    assert packages["pypi"]["identifier"] == "swarm-provenance-mcp"
+    assert packages["pypi"]["version"] == version
+    assert packages["oci"]["identifier"] == f"ghcr.io/datafund/swarm-provenance-mcp:{version}"
+    for package in packages.values():
+        assert package["transport"] == {"type": "stdio"}
+
+
+def test_server_json_metadata(server_json):
+    assert server_json["name"] == REGISTRY_NAME
+    assert server_json["$schema"].startswith("https://static.modelcontextprotocol.io/schemas/")
+    assert len(server_json["description"]) <= 100  # registry limit
+    assert server_json["repository"] == {"url": "https://github.com/datafund/swarm_provenance_MCP", "source": "github"}
+    for package in server_json["packages"]:
+        secrets = [v["name"] for v in package.get("environmentVariables", []) if v.get("isSecret")]
+        assert secrets == ["PROVENANCE_WALLET_KEY"]
+
+
+def test_package_ownership_proofs_name_the_registry_entry():
+    """The registry checks a plain mcp-name line in the PyPI README and a label in the image."""
+    readme_lines = (ROOT / "README.md").read_text().splitlines()
+    assert f"mcp-name: {REGISTRY_NAME}" in readme_lines
+    assert f'io.modelcontextprotocol.server.name="{REGISTRY_NAME}"' in (ROOT / "Dockerfile").read_text()
+
+
+def test_registry_job_runs_after_pypi_with_oidc_and_a_verified_publisher(workflow):
+    job = _job(workflow, "registry")
+    assert "needs: publish" in job
+    assert re.search(r"(?m)^    if: github\.event_name == 'push' && startsWith\(github\.ref, 'refs/tags/v'\)", job)
+    permissions = re.search(r"(?ms)^    permissions:\n(.*?)(?=^    \S)", job).group(1)
+    assert sorted(line.split("#")[0].strip() for line in permissions.splitlines() if line.strip()) == [
+        "contents: read", "id-token: write"]
+    assert re.search(r"(?m)^      MCP_PUBLISHER_VERSION: v\d+\.\d+\.\d+$", job)
+    order = [job.index(step) for step in (
+        "server.json versions",
+        "https://pypi.org/pypi/swarm-provenance-mcp/",
+        "cosign verify-blob",
+        "./mcp-publisher login github-oidc",
+        "./mcp-publisher publish",
+    )]
+    assert order == sorted(order)

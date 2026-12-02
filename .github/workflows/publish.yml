@@ -109,6 +109,87 @@ jobs:
 
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
 
+  # Lists the release in the official MCP Registry (registry.modelcontextprotocol.io)
+  # from server.json. The registry checks that both packages belong to the
+  # name: the `mcp-name:` line in the PyPI README and the
+  # io.modelcontextprotocol.server.name label in the Docker image. It logs in
+  # with this workflow's GitHub identity (OIDC), which may publish names under
+  # io.github.datafund/; no token is stored.
+  registry:
+    name: Publish to MCP Registry
+    needs: publish
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      id-token: write # registry login with GitHub OIDC
+      contents: read
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.1
+      IMAGE: datafund/swarm-provenance-mcp
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check that server.json names the tagged version
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          python3 - "$version" <<'PY'
+          import json, sys
+          version = sys.argv[1]
+          server = json.load(open("server.json"))
+          found = [server["version"]] + [p.get("version") or p["identifier"].rsplit(":", 1)[1] for p in server["packages"]]
+          if any(v != version for v in found):
+              sys.exit(f"server.json versions {found} differ from the tag version {version}")
+          print(f"server.json names {version} everywhere")
+          PY
+
+      # docker-publish.yml builds the image from the same tag at the same
+      # time, and PyPI can take a moment to list a new upload. The registry
+      # rejects a package it cannot find, so wait for both (up to 30 minutes).
+      - name: Wait until the PyPI release and the Docker image exist
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          for attempt in $(seq 1 60); do
+            pypi=$(curl -s -o /dev/null -w '%{http_code}' "https://pypi.org/pypi/swarm-provenance-mcp/${version}/json")
+            token=$(curl -s "https://ghcr.io/token?scope=repository:${IMAGE}:pull" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+            image=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${token}" \
+              -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" \
+              "https://ghcr.io/v2/${IMAGE}/manifests/${version}")
+            echo "attempt ${attempt}: PyPI ${pypi}, image ${image}"
+            if [ "$pypi" = 200 ] && [ "$image" = 200 ]; then exit 0; fi
+            sleep 30
+          done
+          echo "::error::PyPI ${version} or ghcr.io/${IMAGE}:${version} did not appear within 30 minutes"
+          exit 1
+
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      # The publisher binary is pinned and its Sigstore signature is checked
+      # against the registry's own release workflow before it runs.
+      - name: Download and verify mcp-publisher
+        run: |
+          set -euo pipefail
+          archive="mcp-publisher_linux_amd64.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl --fail --location --silent --show-error --output "$archive" "$base_url/$archive"
+          curl --fail --location --silent --show-error --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar xzf "$archive" mcp-publisher
+          rm -f "$archive" "$archive.sigstore.json"
+
+      - name: Log in to the MCP Registry
+        run: ./mcp-publisher login github-oidc
+
+      - name: Publish server.json
+        run: ./mcp-publisher publish
+
   publish-testpypi:
     name: Publish to TestPyPI
     needs: build

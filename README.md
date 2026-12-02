@@ -69,6 +69,10 @@ The server needs outbound HTTPS. In a sandbox with an egress allowlist, allow th
 
 ### From PyPI
 
+Listed in the [MCP Registry](https://registry.modelcontextprotocol.io) as `io.github.datafund/swarm-provenance-mcp`. The registry checks the next line to confirm that this PyPI package belongs to that name:
+
+mcp-name: io.github.datafund/swarm-provenance-mcp
+
 Run the server without installing it, with [uv](https://docs.astral.sh/uv/):
 ```bash
 uvx swarm-provenance-mcp

@@ -3,11 +3,12 @@ FROM python:3.10-slim
 ARG VERSION=0.3.0
 
 LABEL org.opencontainers.image.title="Swarm Provenance MCP" \
-      org.opencontainers.image.description="MCP server for Swarm postage stamp management and provenance data storage" \
+      org.opencontainers.image.description="MCP server that lets AI agents store, sign, anchor and verify data provenance on Swarm." \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.vendor="Datafund" \
       org.opencontainers.image.source="https://github.com/datafund/swarm_provenance_MCP" \
-      org.opencontainers.image.licenses="MIT"
+      org.opencontainers.image.licenses="MIT" \
+      io.modelcontextprotocol.server.name="io.github.datafund/swarm-provenance-mcp"
 
 ENV PYTHONUNBUFFERED=1
 ENV SWARM_GATEWAY_URL=https://provenance-gateway.datafund.io

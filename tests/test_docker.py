@@ -54,7 +54,7 @@ HEALTH_CHECK_REQUEST = {
     "params": {"name": "health_check", "arguments": {}},
 }
 
-EXPECTED_TOOLS = [
+STORAGE_TOOLS = [
     "purchase_stamp",
     "get_stamp_status",
     "list_stamps",
@@ -66,6 +66,29 @@ EXPECTED_TOOLS = [
     "get_notary_info",
     "health_check",
 ]
+
+# Read-only chain tools: listed by default (CHAIN_ENABLED unset, #312).
+READ_CHAIN_TOOLS = [
+    "chain_health",
+    "verify_hash",
+    "get_provenance",
+    "get_provenance_chain",
+    "lookup_by_storage_ref",
+]
+
+EXPECTED_TOOLS = STORAGE_TOOLS + READ_CHAIN_TOOLS
+
+# Settings every container under test gets, unless a test overrides them:
+# no production gateway, no update check against pypi.org, and a closed local
+# port as the chain RPC, so the read-only chain tools (on by default) never
+# reach the public Base Sepolia RPC. The default bridge network of a CI
+# runner has internet access, so without these a health_check call would
+# wait on pypi.org and sepolia.base.org.
+CONTAINER_ENV = {
+    "SWARM_GATEWAY_URL": CONTAINER_GATEWAY_URL,
+    "UPDATE_CHECK": "false",
+    "CHAIN_RPC_URL": "http://127.0.0.1:9",
+}
 
 
 def docker_available():
@@ -84,8 +107,9 @@ def docker_available():
 def send_mcp_messages(messages, env_vars=None, timeout=30):
     """Send MCP messages to the Docker container and return parsed responses."""
     cmd = ["docker", "run", "-i", "--rm"]
-    # Never let a container under test call the production gateway.
-    env_vars = {"SWARM_GATEWAY_URL": CONTAINER_GATEWAY_URL, **(env_vars or {})}
+    # Never let a container under test call the production gateway, PyPI or
+    # a public chain RPC.
+    env_vars = {**CONTAINER_ENV, **(env_vars or {})}
     if env_vars:
         for key, value in env_vars.items():
             cmd.extend(["-e", f"{key}={value}"])
@@ -473,7 +497,8 @@ class TestMCPProtocol:
         assert result["serverInfo"]["version"] == __version__
 
     def test_tools_list(self):
-        """Server returns all 7 expected tools."""
+        """Server returns the default tools: the storage tools and the
+        read-only chain tools, without the write tools or chain_balance."""
         responses, _ = send_mcp_messages(
             [
                 INITIALIZE_REQUEST,
@@ -486,6 +511,22 @@ class TestMCPProtocol:
         tool_names = [t["name"] for t in tools_response["result"]["tools"]]
 
         assert sorted(tool_names) == sorted(EXPECTED_TOOLS)
+
+    def test_tools_list_with_chain_disabled(self):
+        """CHAIN_ENABLED=false lists the storage tools only."""
+        responses, _ = send_mcp_messages(
+            [
+                INITIALIZE_REQUEST,
+                INITIALIZED_NOTIFICATION,
+                TOOLS_LIST_REQUEST,
+            ],
+            env_vars={"CHAIN_ENABLED": "false"},
+        )
+
+        tools_response = next(r for r in responses if r.get("id") == 2)
+        tool_names = [t["name"] for t in tools_response["result"]["tools"]]
+
+        assert sorted(tool_names) == sorted(STORAGE_TOOLS)
 
     def test_tools_have_schemas(self):
         """Every tool has an inputSchema with type=object."""

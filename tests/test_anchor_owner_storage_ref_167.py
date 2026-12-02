@@ -237,13 +237,13 @@ class TestRefusedInputs:
     @pytest.mark.parametrize(
         "arguments, phrase",
         [
-            ({"swarm_hash": ZERO_HASH}, "swarm_hash is the zero hash"),
-            ({"swarm_hash": ZERO_HASH, "owner": OWNER}, "swarm_hash is the zero hash"),
+            ({"swarm_hash": ZERO_HASH}, "data_hash is the zero hash"),
+            ({"swarm_hash": ZERO_HASH, "owner": OWNER}, "data_hash is the zero hash"),
             (
                 {"swarm_hash": ZERO_HASH, "storage_ref": REF},
-                "swarm_hash is the zero hash",
+                "data_hash is the zero hash",
             ),
-            ({"swarm_hash": "0x" + ZERO_HASH}, "swarm_hash is the zero hash"),
+            ({"swarm_hash": "0x" + ZERO_HASH}, "data_hash is the zero hash"),
             ({"swarm_hash": HASH, "owner": ZERO_ADDRESS}, "owner is the zero address"),
             (
                 {"swarm_hash": HASH, "owner": ZERO_ADDRESS, "storage_ref": REF},
@@ -265,15 +265,15 @@ class TestRefusedInputs:
             ),
             (
                 {"swarm_hash": HASH, "storage_ref": HASH},
-                "storage_ref must differ from swarm_hash",
+                "storage_ref must differ from data_hash",
             ),
             (
                 {"swarm_hash": HASH, "storage_ref": "0x" + HASH.upper()},
-                "storage_ref must differ from swarm_hash",
+                "storage_ref must differ from data_hash",
             ),
             (
                 {"swarm_hash": HASH, "owner": OWNER, "storage_ref": HASH},
-                "storage_ref must differ from swarm_hash",
+                "storage_ref must differ from data_hash",
             ),
             (
                 {"swarm_hash": HASH, "storage_ref": ZERO_HASH},
@@ -735,11 +735,11 @@ class TestAnchorHashSchemaTexts:
     async def test_description_and_schema_name_both_hashes(self):
         tool = await self._tool()
         props = tool.inputSchema["properties"]
-        for text in (tool.description, props["swarm_hash"]["description"]):
+        for text in (tool.description, props["data_hash"]["description"]):
             assert "SHA-256" in text
             assert "must differ" in text
-        swarm_hash_text = props["swarm_hash"]["description"]
-        assert "Swarm reference hash to anchor" not in swarm_hash_text
+        data_hash_text = props["data_hash"]["description"]
+        assert "Swarm reference hash to anchor" not in data_hash_text
         assert "e.g. Swarm hash" not in props["storage_ref"]["description"]
         assert "upload_data" in props["storage_ref"]["description"]
         assert "is a success only when" in tool.description

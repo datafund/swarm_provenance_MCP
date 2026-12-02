@@ -1,6 +1,6 @@
 FROM python:3.10-slim
 
-ARG VERSION=0.3.1
+ARG VERSION=0.3.2
 
 LABEL org.opencontainers.image.title="Swarm Provenance MCP" \
       org.opencontainers.image.description="MCP server that lets AI agents store, sign, anchor and verify data provenance on Swarm." \

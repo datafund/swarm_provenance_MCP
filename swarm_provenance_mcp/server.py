@@ -34,6 +34,7 @@ from mcp.types import (
 from requests.exceptions import RequestException
 
 from . import bmt
+from . import __version__, update_check
 from .config import WALLET_KEY_HINT, is_plain_http_remote, settings
 from .gateway_client import (
     MAX_X402_VERSION,
@@ -133,6 +134,48 @@ gateway_client = SwarmGatewayClient()
 
 # Chain client (initialized when chain_enabled=true and dependencies available)
 chain_client = None
+
+# Chain tools that only read and need no wallet. Listed by default
+# (CHAIN_ENABLED unset); CHAIN_ENABLED=false turns them off.
+READ_CHAIN_TOOLS = (
+    "chain_health",
+    "verify_hash",
+    "get_provenance",
+    "get_provenance_chain",
+    "lookup_by_storage_ref",
+)
+
+# Error text of chain_balance and the write tools when CHAIN_ENABLED is unset.
+CHAIN_WRITES_OFF_TEXT = (
+    "Chain write tools are off: CHAIN_ENABLED is not set, so only the "
+    "read-only chain tools (verify_hash, get_provenance, get_provenance_chain, "
+    "lookup_by_storage_ref, chain_health) are on. chain_balance and the write "
+    "tools need CHAIN_ENABLED=true and PROVENANCE_WALLET_KEY; set both, then "
+    "restart the server."
+)
+
+
+def _chain_mode() -> str:
+    """'read' when CHAIN_ENABLED is unset (read-only chain tools), 'full'
+    when it is true, 'off' when it is false."""
+    if settings.chain_enabled is None:
+        return "read"
+    return "full" if settings.chain_enabled else "off"
+
+
+def _chain_dependencies_installed() -> bool:
+    """Whether web3 and eth-account are installed, without building a chain
+    client: a default start-up makes no RPC call."""
+    import importlib.util
+
+    try:
+        return all(
+            importlib.util.find_spec(name) is not None
+            for name in ("web3", "eth_account")
+        )
+    except (ImportError, ValueError):
+        return False
+
 CHAIN_AVAILABLE = False
 # Why writes are disabled although a wallet is configured (e.g. no contract
 # code at the configured address). Reported by the write tools.
@@ -178,6 +221,12 @@ def _parse_rpc_fallbacks():
 
 _read_only_client = None
 
+# A failed construction of the read-only client: (retry after, on
+# time.monotonic(); the exception). Within that window _chain_reader raises
+# the same error at once instead of asking the RPC again.
+_read_only_failure: Optional[Tuple[float, BaseException]] = None
+READ_ONLY_RETRY_SECONDS = 60.0
+
 
 def _chain_reader():
     """
@@ -185,23 +234,35 @@ def _chain_reader():
     otherwise a read-only client, so reads get the same RPC failover either way.
 
     The read-only client is kept across calls so a switch to a fallback RPC
-    persists instead of every call starting on the degraded primary again.
+    persists instead of every call starting on the degraded primary again. A
+    failed construction is remembered for READ_ONLY_RETRY_SECONDS, so
+    health_check and the read tools return its error at once during that
+    time and try again afterwards.
     """
-    global _read_only_client
+    global _read_only_client, _read_only_failure
     if chain_client:
         return chain_client
     if _read_only_client is not None:
         return _read_only_client
+    if _read_only_failure is not None:
+        retry_after, error = _read_only_failure
+        if time.monotonic() < retry_after:
+            raise error
+        _read_only_failure = None
     from .chain.client import ChainClient
 
-    _read_only_client = ChainClient(
-        chain=settings.chain_name,
-        rpc_url=settings.chain_rpc_url,
-        contract_address=settings.chain_contract_address,
-        explorer_url=settings.chain_explorer_url,
-        rpc_fallbacks=_parse_rpc_fallbacks(),
-        read_only=True,
-    )
+    try:
+        _read_only_client = ChainClient(
+            chain=settings.chain_name,
+            rpc_url=settings.chain_rpc_url,
+            contract_address=settings.chain_contract_address,
+            explorer_url=settings.chain_explorer_url,
+            rpc_fallbacks=_parse_rpc_fallbacks(),
+            read_only=True,
+        )
+    except Exception as e:
+        _read_only_failure = (time.monotonic() + READ_ONLY_RETRY_SECONDS, e)
+        raise
     return _read_only_client
 
 
@@ -320,7 +381,11 @@ async def _recheck_write_contract() -> None:
     _unverified_write_client = None
 
 
-if settings.chain_enabled:
+if _chain_mode() == "read":
+    # No wallet client and no network at start-up: the read-only client is
+    # built on the first read call (_chain_reader).
+    CHAIN_AVAILABLE = _chain_dependencies_installed()
+elif _chain_mode() == "full":
     try:
         from .chain import CHAIN_AVAILABLE as _chain_avail, ChainClient
 
@@ -502,14 +567,14 @@ TOOL RELATIONSHIPS:
 
 TWO HASHES:
 - Data hash: the SHA-256 of the data (64 hex). It is the record key: anchor_hash
-  registers it (as swarm_hash), and verify_hash, get_provenance, get_provenance_chain,
+  registers it (as data_hash), and verify_hash, get_provenance, get_provenance_chain,
   record_transform and record_merge_transform take it.
 - Swarm reference: the Swarm address that upload_data returns (64 hex). storage_ref,
   download_data and lookup_by_storage_ref take it.
 - Example: upload_data returns a Swarm reference; for an unsigned upload, the data
   hash is the SHA-256 of the uploaded bytes (download_data prints it as "SHA-256 of
   the original bytes"); then
-  anchor_hash(swarm_hash=<data hash>, storage_ref=<Swarm reference>).
+  anchor_hash(data_hash=<data hash>, storage_ref=<Swarm reference>).
 - For a notary-signed upload, the data hash is the SHA-256 of the data field as
   canonical JSON (Python json.dumps(data, sort_keys=True, separators=(',', ':'))),
   the value the notary signs. This server does not compute it: download_data's
@@ -521,9 +586,14 @@ ERRORS:
 - "Not usable" / "NOT_FOUND": stamp not yet propagated — poll check_stamp_health every 15s (up to 2 min)
 - Size exceeded: data > 4KB, reduce payload before upload
 
-CHAIN ANCHORING (optional):
-When chain_enabled=true, on-chain provenance tools become available (blockchain dependencies are included in the default install).
-These register data hashes in the DataProvenance smart contract __CHAIN_NETWORK__, creating an immutable on-chain record.
+CHAIN ANCHORING:
+The read-only chain tools (chain_health, verify_hash, get_provenance,
+get_provenance_chain, lookup_by_storage_ref) are on by default: they need no wallet
+and no gas. CHAIN_ENABLED=false turns them off. chain_balance and the write tools
+(anchor_hash, record_transform, record_merge_transform, set_storage_ref) need
+CHAIN_ENABLED=true and PROVENANCE_WALLET_KEY.
+The write tools register data hashes in the DataProvenance smart contract
+__CHAIN_NETWORK__, creating an immutable on-chain record.
 - chain_health — test RPC connectivity (no wallet needed)
 - chain_balance — check wallet ETH balance with funding guidance when low
 - anchor_hash — register a data hash on-chain, optionally with a storage_ref (the Swarm reference) for bidirectional lookup (costs gas, requires funded wallet)
@@ -548,7 +618,7 @@ PROVENANCE RULES (critical):
 CHAIN WORKFLOW — store with on-chain provenance:
 health_check → list_stamps (use a "Usable" stamp if there is one) → purchase_stamp
 (only if none is usable, after the user's approval) → check_stamp_health → upload_data
-→ anchor_hash(swarm_hash=<data hash>, storage_ref=<Swarm reference>; after the
+→ anchor_hash(data_hash=<data hash>, storage_ref=<Swarm reference>; after the
 user's approval) → verify_hash
 The data hash is the SHA-256 of the data, the Swarm reference is what upload_data
 returned.
@@ -556,7 +626,7 @@ returned.
 CHAIN WORKFLOW — store with storage reference linking:
 health_check → list_stamps (use a "Usable" stamp if there is one) → purchase_stamp
 (only if none is usable, after the user's approval) → upload_data
-→ anchor_hash(swarm_hash=<data hash>, storage_ref=<Swarm reference>; after the
+→ anchor_hash(data_hash=<data hash>, storage_ref=<Swarm reference>; after the
 user's approval) → lookup_by_storage_ref
 The data hash is the SHA-256 of the data, the Swarm reference is what upload_data
 returned. The two must differ.
@@ -740,6 +810,40 @@ def validate_and_clean_reference_hash(reference: str) -> str:
     return reference
 
 
+# Old name of the data_hash argument of anchor_hash, verify_hash,
+# get_provenance and get_provenance_chain, still accepted (#312).
+DEPRECATED_DATA_HASH_PROPERTY = {
+    "type": "string",
+    "description": "Deprecated: old name of data_hash. Pass data_hash instead.",
+    "pattern": "^[a-fA-F0-9]{64}$",
+}
+
+
+def data_hash_argument(arguments: Dict[str, Any]) -> str:
+    """The cleaned data hash from ``data_hash`` or its deprecated alias
+    ``swarm_hash``.
+
+    Raises:
+        ValueError: Neither is given, a value is not a valid hash, or both are
+            given with different values.
+    """
+    new, old = arguments.get("data_hash"), arguments.get("swarm_hash")
+    if not new and not old:
+        raise ValueError(
+            "data_hash is required: the SHA-256 of the data, 64 hexadecimal "
+            "characters"
+        )
+    if new and old:
+        clean_new = validate_and_clean_reference_hash(new)
+        if validate_and_clean_reference_hash(old).lower() != clean_new.lower():
+            raise ValueError(
+                "data_hash and swarm_hash (the deprecated old name of data_hash) "
+                "have different values. Pass only data_hash."
+            )
+        return clean_new
+    return validate_and_clean_reference_hash(new or old)
+
+
 def validate_and_clean_swarm_reference(reference: str) -> str:
     """Validate a Swarm reference for download_data, removing a 0x prefix.
 
@@ -892,7 +996,17 @@ def _suggest_tool_name(name: str) -> str:
 
 
 def _format_hints(next_tool: str, related: List[str]) -> str:
-    """Format _next and _related hints for appending to tool responses."""
+    """Format _next and _related hints for appending to tool responses.
+
+    With CHAIN_ENABLED unset, chain_balance and the write tools are not
+    listed: hints never name them, and a _next that would is health_check,
+    which says how to turn them on.
+    """
+    if _chain_mode() == "read":
+        hidden = set(SPENDING_CHAIN_TOOLS) | {"chain_balance"}
+        if next_tool in hidden:
+            next_tool = "health_check"
+        related = [r for r in related if r not in hidden and r != next_tool]
     lines = f"\n\n_next: {next_tool}"
     if related:
         lines += f"\n_related: {', '.join(related)}"
@@ -917,8 +1031,32 @@ def _writes_disabled_recommendation() -> str:
     )
 
 
+CHAIN_MODULE_MISSING_TEXT = (
+    "Chain module not available. Reinstall with: pip install -e . "
+    "(web3/eth-account should be included)"
+)
+
+CHAIN_OFF_TEXT = (
+    "Chain tools are not available: CHAIN_ENABLED=false turned them off. To "
+    "turn them "
+    "back on, remove CHAIN_ENABLED (the read-only chain tools are on by "
+    "default) or set CHAIN_ENABLED=true (all chain tools; the write tools also "
+    "need PROVENANCE_WALLET_KEY), then restart the server."
+)
+
+
+def _chain_unavailable_text() -> str:
+    """Error text of a chain tool called while the chain module is not
+    loaded: CHAIN_ENABLED=false, or the dependencies are really missing."""
+    if _chain_mode() == "off":
+        return CHAIN_OFF_TEXT
+    return CHAIN_MODULE_MISSING_TEXT
+
+
 def _no_write_client_text(no_wallet_text: str) -> str:
     """Error text for a write tool without a usable wallet client."""
+    if _chain_mode() == "read":
+        return CHAIN_WRITES_OFF_TEXT
     if _chain_init_error:
         return _writes_disabled_text()
     return no_wallet_text
@@ -2434,9 +2572,11 @@ def create_server() -> Server:
             ),
         ]
 
-        # Conditionally add chain tools when chain is enabled
-        if CHAIN_AVAILABLE and settings.chain_enabled:
-            tools.extend(
+        # Chain tools: all with CHAIN_ENABLED=true, the read-only ones when
+        # it is unset, none when it is false.
+        mode = _chain_mode()
+        if CHAIN_AVAILABLE and mode != "off":
+            chain_tools = (
                 [
                     Tool(
                         name="chain_balance",
@@ -2461,14 +2601,14 @@ def create_server() -> Server:
                         description=(
                             "Register a data hash on the blockchain, creating an "
                             "immutable provenance record with owner, timestamp, and "
-                            "data type. swarm_hash is the data hash: the SHA-256 of "
+                            "data type. data_hash is the data hash: the SHA-256 of "
                             "the data (64 hex). storage_ref is the Swarm reference "
                             "that upload_data returned; the two must differ. "
                             "Example: upload_data returns a Swarm reference; for an "
                             "unsigned upload, the data hash is the SHA-256 of the "
                             "uploaded bytes (the 'SHA-256 of the original bytes' "
                             "line of download_data); then call "
-                            "anchor_hash(swarm_hash=<data hash>, storage_ref=<Swarm "
+                            "anchor_hash(data_hash=<data hash>, storage_ref=<Swarm "
                             "reference>). "
                             + _NOTARY_DATA_HASH
                             + " Costs gas — requires a funded "
@@ -2487,11 +2627,12 @@ def create_server() -> Server:
                         inputSchema={
                             "type": "object",
                             "properties": {
-                                "swarm_hash": {
+                                "data_hash": {
                                     "type": "string",
                                     "description": (
-                                        "The data hash to anchor on-chain: the "
-                                        "SHA-256 of the data, 64 hexadecimal "
+                                        "Required. The data hash to anchor "
+                                        "on-chain: the SHA-256 of the data, 64 "
+                                        "hexadecimal "
                                         "characters (without 0x prefix). It must "
                                         "differ from storage_ref."
                                     ),
@@ -2529,13 +2670,16 @@ def create_server() -> Server:
                                         "64-character hex Swarm reference that "
                                         "upload_data returned. Enables reverse lookup "
                                         "via lookup_by_storage_ref. Works with or "
-                                        "without owner. Must differ from swarm_hash "
+                                        "without owner. Must differ from data_hash "
                                         "and must not be all zeros."
                                     ),
                                     "pattern": "^[a-fA-F0-9]{64}$",
                                 },
+                                "swarm_hash": dict(DEPRECATED_DATA_HASH_PROPERTY),
                             },
-                            "required": ["swarm_hash"],
+                            # data_hash, or its old name swarm_hash; the handler
+                            # refuses a call with neither.
+                            "required": [],
                         },
                     ),
                     Tool(
@@ -2544,9 +2688,13 @@ def create_server() -> Server:
                         inputSchema={
                             "type": "object",
                             "properties": {
-                                "swarm_hash": {
+                                "data_hash": {
                                     "type": "string",
-                                    "description": "The data hash to verify: the SHA-256 of the data, 64 hexadecimal characters (without 0x prefix)",
+                                    "description": (
+                                        "Required. The data hash to verify: "
+                                        "the SHA-256 of the data, 64 hexadecimal "
+                                        "characters (without 0x prefix)"
+                                    ),
                                     "pattern": "^[a-fA-F0-9]{64}$",
                                 },
                                 "expected_owner": {
@@ -2554,8 +2702,9 @@ def create_server() -> Server:
                                     "description": "Optional Ethereum address the record must belong to. If the hash is registered to a different owner, the result is an error that shows both addresses.",
                                     "pattern": "^0x[a-fA-F0-9]{40}$",
                                 },
+                                "swarm_hash": dict(DEPRECATED_DATA_HASH_PROPERTY),
                             },
-                            "required": ["swarm_hash"],
+                            "required": [],
                         },
                     ),
                     Tool(
@@ -2564,13 +2713,18 @@ def create_server() -> Server:
                         inputSchema={
                             "type": "object",
                             "properties": {
-                                "swarm_hash": {
+                                "data_hash": {
                                     "type": "string",
-                                    "description": "The data hash to look up: the SHA-256 of the data, 64 hexadecimal characters (without 0x prefix)",
+                                    "description": (
+                                        "Required. The data hash to look up: "
+                                        "the SHA-256 of the data, 64 hexadecimal "
+                                        "characters (without 0x prefix)"
+                                    ),
                                     "pattern": "^[a-fA-F0-9]{64}$",
                                 },
+                                "swarm_hash": dict(DEPRECATED_DATA_HASH_PROPERTY),
                             },
-                            "required": ["swarm_hash"],
+                            "required": [],
                         },
                     ),
                     Tool(
@@ -2649,9 +2803,13 @@ def create_server() -> Server:
                         inputSchema={
                             "type": "object",
                             "properties": {
-                                "swarm_hash": {
+                                "data_hash": {
                                     "type": "string",
-                                    "description": "The data hash to trace lineage for: the SHA-256 of the data, 64 hex characters (without 0x prefix)",
+                                    "description": (
+                                        "Required. The data hash to trace lineage for: "
+                                        "the SHA-256 of the data, 64 hex characters "
+                                        "(without 0x prefix)"
+                                    ),
                                     "pattern": "^[a-fA-F0-9]{64}$",
                                 },
                                 "max_depth": {
@@ -2661,8 +2819,9 @@ def create_server() -> Server:
                                     "minimum": 1,
                                     "maximum": 50,
                                 },
+                                "swarm_hash": dict(DEPRECATED_DATA_HASH_PROPERTY),
                             },
-                            "required": ["swarm_hash"],
+                            "required": [],
                         },
                     ),
                     Tool(
@@ -2702,6 +2861,9 @@ def create_server() -> Server:
                     ),
                 ]
             )
+            if mode == "read":
+                chain_tools = [t for t in chain_tools if t.name in READ_CHAIN_TOOLS]
+            tools.extend(chain_tools)
 
         for tool in tools:
             tool.annotations = TOOL_ANNOTATIONS[tool.name]
@@ -2982,7 +3144,7 @@ def create_server() -> Server:
                 f"of the uploaded bytes, also shown as the 'SHA-256 of the original "
                 f"bytes' line of download_data on the Swarm reference. "
                 f"{_NOTARY_DATA_HASH}\n"
-                f"7. After the user's approval, call anchor_hash(swarm_hash="
+                f"7. After the user's approval, call anchor_hash(data_hash="
                 f"<data hash>, storage_ref=<Swarm reference>). The two values "
                 f"must differ.\n"
                 f"8. Call verify_hash with the data hash, and lookup_by_storage_ref "
@@ -4107,14 +4269,14 @@ def _lineage_banner(result: Any, queried_hash: str, max_depth: int) -> str:
 
     # Retry on a failing node, else deeper from the queried hash, else (at
     # the max_depth ceiling) from a node the depth limit stopped at.
-    retry = "   Retry: call get_provenance_chain with swarm_hash {}"
+    retry = "   Retry: call get_provenance_chain with data_hash {}"
     if failed or scan_note:
         retry_hash = next((h for h in failed if _is_chain_hash(h)), queried_hash)
         lines.append(retry.format(retry_hash))
     elif max_depth < 50:
         retry_hash = queried_hash
         lines.append(
-            f"   Retry: call get_provenance_chain with swarm_hash {retry_hash} "
+            f"   Retry: call get_provenance_chain with data_hash {retry_hash} "
             f"and a max_depth larger than {max_depth}"
         )
     else:
@@ -4296,6 +4458,53 @@ _NETWORK_DEGRADED_TEXT = (
     "The gateway's Bee node cannot reliably reach the Swarm network: uploads "
     "may never propagate and only data stored on this node can be downloaded."
 )
+
+
+def _chain_id_text(reader_or_error) -> str:
+    """Chain ID lines of the read-only client, or the error that kept it from
+    being built, with the configured id."""
+    if not isinstance(reader_or_error, Exception):
+        return _chain_id_lines(reader_or_error._provider)
+    text = f"\n   Chain error: {_exc_text(reader_or_error)}"
+    configured = _effective_chain_id(settings.chain_name)
+    if configured is not None:
+        text += (
+            f"\n   Chain ID: {configured} (configured, not verified against the RPC)"
+        )
+    return text
+
+
+async def _read_mode_chain_text(recommendations: List[str]) -> str:
+    """health_check chain section when CHAIN_ENABLED is unset: the read-only
+    tools are on, the write tools are off."""
+    if not CHAIN_AVAILABLE:
+        recommendations.append(
+            "Reinstall with: pip install -e . (web3/eth-account should be included)"
+        )
+        return (
+            "\n\n⛓️  Chain: read-only tools on by default, but dependencies "
+            "not available"
+        )
+    text = f"\n\n⛓️  Chain: {settings.chain_name} (read-only by default)"
+    try:
+        reader = await asyncio.to_thread(_chain_reader)
+    except Exception as chain_err:
+        reader = chain_err
+    text += _chain_id_text(reader)
+    text += (
+        "\n   Read-only tools on: verify_hash, get_provenance, "
+        "get_provenance_chain, lookup_by_storage_ref, chain_health."
+        "\n   Write tools (anchor_hash, record_transform, record_merge_transform, "
+        "set_storage_ref) and chain_balance are off: they need "
+        "CHAIN_ENABLED=true and PROVENANCE_WALLET_KEY. CHAIN_ENABLED=false turns "
+        "the chain tools off."
+    )
+    if settings.provenance_wallet_key:
+        text += (
+            "\n   PROVENANCE_WALLET_KEY is set but not used: set CHAIN_ENABLED=true "
+            "to turn on the write tools."
+        )
+    return text
 
 
 async def handle_health_check(arguments: Dict[str, Any]) -> CallToolResult:
@@ -4494,7 +4703,9 @@ async def handle_health_check(arguments: Dict[str, Any]) -> CallToolResult:
         # Chain anchoring status. Built before the summary so that its
         # recommendations reach the _recommendations list (#212).
         chain_text = ""
-        if settings.chain_enabled:
+        if _chain_mode() == "read":
+            chain_text = await _read_mode_chain_text(recommendations)
+        elif _chain_mode() == "full":
             await _recheck_write_contract()
             if CHAIN_AVAILABLE and chain_client:
                 try:
@@ -4548,15 +4759,9 @@ async def handle_health_check(arguments: Dict[str, Any]) -> CallToolResult:
                 )
                 try:
                     reader = await asyncio.to_thread(_chain_reader)
-                    chain_text += _chain_id_lines(reader._provider)
                 except Exception as chain_err:
-                    chain_text += f"\n   Chain error: {_exc_text(chain_err)}"
-                    configured = _effective_chain_id(settings.chain_name)
-                    if configured is not None:
-                        chain_text += (
-                            f"\n   Chain ID: {configured} "
-                            "(configured, not verified against the RPC)"
-                        )
+                    reader = chain_err
+                chain_text += _chain_id_text(reader)
             else:
                 chain_text += "\n\n⛓️  Chain: enabled but dependencies not available"
                 recommendations.append(
@@ -4572,6 +4777,11 @@ async def handle_health_check(arguments: Dict[str, Any]) -> CallToolResult:
                 response_text += f"\n  - {rec}"
 
         response_text += chain_text
+
+        if settings.update_check:
+            response_text += await asyncio.to_thread(
+                update_check.update_notice, __version__
+            )
 
         # Gateway status
         response_text += f"\n_gateway: {gateway_url} ({'connected' if gateway_ok else 'unreachable'})"
@@ -4910,7 +5120,7 @@ async def handle_chain_balance(arguments: Dict[str, Any]) -> CallToolResult:
                 TextContent(
                     type="text",
                     text=_format_error(
-                        "Chain module not available. Reinstall with: pip install -e . (web3/eth-account should be included)",
+                        _chain_unavailable_text(),
                         retryable=False,
                     ),
                 )
@@ -4979,7 +5189,7 @@ async def handle_chain_health(arguments: Dict[str, Any]) -> CallToolResult:
                 TextContent(
                     type="text",
                     text=_format_error(
-                        "Chain module not available. Reinstall with: pip install -e . (web3/eth-account should be included)",
+                        _chain_unavailable_text(),
                         retryable=False,
                     ),
                 )
@@ -5090,7 +5300,7 @@ def _check_data_type(value: Any, name: str) -> None:
 
 
 def _check_anchor_inputs(
-    swarm_hash: str, owner: Optional[str], storage_ref: Optional[str]
+    data_hash: str, owner: Optional[str], storage_ref: Optional[str]
 ) -> None:
     """Refuse anchor_hash input the contract reverts on or that registers
     something other than what was asked, before any quote or transaction.
@@ -5100,8 +5310,8 @@ def _check_anchor_inputs(
     Raises:
         ValueError: With the reason, for the "Validation error" result.
     """
-    if swarm_hash.lower() == ZERO_HASH_HEX:
-        raise ValueError("swarm_hash is the zero hash, which cannot be registered")
+    if data_hash.lower() == ZERO_HASH_HEX:
+        raise ValueError("data_hash is the zero hash, which cannot be registered")
     if owner is not None:
         if owner.lower() == ZERO_ADDRESS_HEX:
             raise ValueError(
@@ -5128,8 +5338,8 @@ def _check_anchor_inputs(
                 "storage_ref is the zero hash, which links nothing. Omit "
                 "storage_ref or pass a real storage reference."
             )
-        if storage_ref.lower() == swarm_hash.lower():
-            raise ValueError("storage_ref must differ from swarm_hash")
+        if storage_ref.lower() == data_hash.lower():
+            raise ValueError("storage_ref must differ from data_hash")
 
 
 async def handle_anchor_hash(arguments: Dict[str, Any]) -> CallToolResult:
@@ -5140,7 +5350,7 @@ async def handle_anchor_hash(arguments: Dict[str, Any]) -> CallToolResult:
                 TextContent(
                     type="text",
                     text=_format_error(
-                        "Chain module not available. Reinstall with: pip install -e . (web3/eth-account should be included)",
+                        _chain_unavailable_text(),
                         retryable=False,
                     ),
                 )
@@ -5168,10 +5378,7 @@ async def handle_anchor_hash(arguments: Dict[str, Any]) -> CallToolResult:
         )
 
     try:
-        swarm_hash = arguments.get("swarm_hash")
-        if not swarm_hash:
-            raise ValueError("swarm_hash is required")
-        clean_hash = validate_and_clean_reference_hash(swarm_hash)
+        clean_hash = data_hash_argument(arguments)
 
         data_type = arguments.get("data_type", "swarm-provenance")
         _check_data_type(data_type, "data_type")
@@ -5190,7 +5397,7 @@ async def handle_anchor_hash(arguments: Dict[str, Any]) -> CallToolResult:
             "anchor_hash",
             arguments,
             {
-                "swarm_hash": clean_hash,
+                "data_hash": clean_hash,
                 "data_type": data_type,
                 "owner": owner,
                 "storage_ref": storage_ref,
@@ -5459,7 +5666,7 @@ async def handle_verify_hash(arguments: Dict[str, Any]) -> CallToolResult:
                 TextContent(
                     type="text",
                     text=_format_error(
-                        "Chain module not available. Reinstall with: pip install -e . (web3/eth-account should be included)",
+                        _chain_unavailable_text(),
                         retryable=False,
                     ),
                 )
@@ -5468,10 +5675,7 @@ async def handle_verify_hash(arguments: Dict[str, Any]) -> CallToolResult:
         )
 
     try:
-        swarm_hash = arguments.get("swarm_hash")
-        if not swarm_hash:
-            raise ValueError("swarm_hash is required")
-        clean_hash = validate_and_clean_reference_hash(swarm_hash)
+        clean_hash = data_hash_argument(arguments)
 
         # Only a missing key or None means "no expected owner".
         expected_owner = arguments.get("expected_owner")
@@ -5580,7 +5784,7 @@ async def handle_get_provenance(arguments: Dict[str, Any]) -> CallToolResult:
                 TextContent(
                     type="text",
                     text=_format_error(
-                        "Chain module not available. Reinstall with: pip install -e . (web3/eth-account should be included)",
+                        _chain_unavailable_text(),
                         retryable=False,
                     ),
                 )
@@ -5589,10 +5793,7 @@ async def handle_get_provenance(arguments: Dict[str, Any]) -> CallToolResult:
         )
 
     try:
-        swarm_hash = arguments.get("swarm_hash")
-        if not swarm_hash:
-            raise ValueError("swarm_hash is required")
-        clean_hash = validate_and_clean_reference_hash(swarm_hash)
+        clean_hash = data_hash_argument(arguments)
 
         record = await asyncio.to_thread(_chain_reader().get, clean_hash)
 
@@ -5693,7 +5894,7 @@ async def handle_record_transform(arguments: Dict[str, Any]) -> CallToolResult:
                 TextContent(
                     type="text",
                     text=_format_error(
-                        "Chain module not available. Reinstall with: pip install -e . (web3/eth-account should be included)",
+                        _chain_unavailable_text(),
                         retryable=False,
                     ),
                 )
@@ -5961,7 +6162,7 @@ async def handle_record_merge_transform(arguments: Dict[str, Any]) -> CallToolRe
                 TextContent(
                     type="text",
                     text=_format_error(
-                        "Chain module not available. Reinstall with: pip install -e . (web3/eth-account should be included)",
+                        _chain_unavailable_text(),
                         retryable=False,
                     ),
                 )
@@ -6198,7 +6399,7 @@ async def handle_get_provenance_chain(arguments: Dict[str, Any]) -> CallToolResu
                 TextContent(
                     type="text",
                     text=_format_error(
-                        "Chain module not available. Reinstall with: pip install -e . (web3/eth-account should be included)",
+                        _chain_unavailable_text(),
                         retryable=False,
                     ),
                 )
@@ -6207,10 +6408,7 @@ async def handle_get_provenance_chain(arguments: Dict[str, Any]) -> CallToolResu
         )
 
     try:
-        swarm_hash = arguments.get("swarm_hash")
-        if not swarm_hash:
-            raise ValueError("swarm_hash is required")
-        clean_hash = validate_and_clean_reference_hash(swarm_hash)
+        clean_hash = data_hash_argument(arguments)
 
         max_depth = arguments.get("max_depth", 10)
         if not isinstance(max_depth, int) or max_depth < 1 or max_depth > 50:
@@ -6346,7 +6544,7 @@ async def handle_set_storage_ref(arguments: Dict[str, Any]) -> CallToolResult:
                 TextContent(
                     type="text",
                     text=_format_error(
-                        "Chain module not available. Reinstall with: pip install -e . (web3/eth-account should be included)",
+                        _chain_unavailable_text(),
                         retryable=False,
                     ),
                 )
@@ -6547,7 +6745,7 @@ async def handle_lookup_by_storage_ref(arguments: Dict[str, Any]) -> CallToolRes
                 TextContent(
                     type="text",
                     text=_format_error(
-                        "Chain module not available. Reinstall with: pip install -e . (web3/eth-account should be included)",
+                        _chain_unavailable_text(),
                         retryable=False,
                     ),
                 )
@@ -6685,7 +6883,18 @@ async def main():
             logger.info(
                 "Gateway URL: %s", url_without_userinfo(settings.swarm_gateway_url)
             )
-            if settings.chain_enabled:
+            if _chain_mode() == "read" and CHAIN_AVAILABLE:
+                logger.info(
+                    "Chain: %s (read-only tools on by default; write tools need "
+                    "CHAIN_ENABLED=true and PROVENANCE_WALLET_KEY)",
+                    settings.chain_name,
+                )
+                if settings.provenance_wallet_key:
+                    logger.info(
+                        "PROVENANCE_WALLET_KEY is set but not used: set "
+                        "CHAIN_ENABLED=true to turn on the write tools"
+                    )
+            elif _chain_mode() == "full":
                 if chain_client:
                     logger.info("Chain: %s (wallet connected)", chain_client.chain)
                 elif CHAIN_AVAILABLE and _chain_init_error:

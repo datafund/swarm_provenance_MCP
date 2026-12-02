@@ -17,9 +17,12 @@ MANIFEST_PATH = (
     Path(__file__).parent.parent / "docker" / "mcp-registry" / "tools.json"
 )
 
-# The manifest format has no field for "registered only when chain features
-# are enabled", so the description of such a tool ends with this sentence.
+# The manifest format has no field for "registered only in some chain
+# modes", so the description of a chain tool ends with one of these sentences:
+# the read-only tools are listed unless CHAIN_ENABLED=false, the others only
+# with CHAIN_ENABLED=true.
 CHAIN_MARKER = "Requires CHAIN_ENABLED=true."
+READ_MARKER = "Listed by default; CHAIN_ENABLED=false turns it off."
 
 # A parameter is written as "<type> (required|optional) — <description>".
 PARAMETER_FORMAT = re.compile(r"^(\w+) \((required|optional)\) — \S.*$")
@@ -30,8 +33,8 @@ def _manifest():
 
 
 async def _registered_tools(monkeypatch, chain_enabled):
-    """The tools the server lists, with chain features on or off."""
-    monkeypatch.setattr(server_module, "CHAIN_AVAILABLE", chain_enabled)
+    """The tools the server lists with CHAIN_ENABLED true, false or unset."""
+    monkeypatch.setattr(server_module, "CHAIN_AVAILABLE", chain_enabled is not False)
     monkeypatch.setattr(settings, "chain_enabled", chain_enabled)
     server = server_module.create_server()
     handler = server.request_handlers[ListToolsRequest]
@@ -52,16 +55,22 @@ async def test_manifest_lists_every_registered_tool(monkeypatch):
 
 async def test_manifest_marks_the_tools_that_need_chain_features(monkeypatch):
     always = {t.name for t in await _registered_tools(monkeypatch, False)}
+    default = {t.name for t in await _registered_tools(monkeypatch, None)}
     with_chain = {t.name for t in await _registered_tools(monkeypatch, True)}
-    chain_only = with_chain - always
-    assert always and chain_only
+    read_only = default - always
+    chain_only = with_chain - default
+    assert always and read_only and chain_only
+    assert always < default < with_chain
 
-    marked = {
-        entry["name"]
-        for entry in _manifest()
-        if entry["description"].endswith(CHAIN_MARKER)
-    }
-    assert marked == chain_only
+    def marked(marker):
+        return {
+            entry["name"]
+            for entry in _manifest()
+            if entry["description"].endswith(marker)
+        }
+
+    assert marked(CHAIN_MARKER) == chain_only
+    assert marked(READ_MARKER) == read_only
 
 
 async def test_manifest_parameters_match_the_input_schemas(monkeypatch):
@@ -157,5 +166,8 @@ def test_server_yaml_marks_the_wallet_key_secret_with_no_value():
     assert secret == {"PROVENANCE_WALLET_KEY"}
 
 
-def test_server_yaml_chain_features_are_off_by_default():
-    assert 'default: "false"' in _server_yaml_env()["CHAIN_ENABLED"]
+def test_server_yaml_leaves_chain_enabled_unset_by_default():
+    """Since #312 an unset CHAIN_ENABLED lists the read-only chain tools. A
+    default of "false" would be passed by the client and turn them off."""
+    fields = _server_yaml_env()["CHAIN_ENABLED"]
+    assert not [f for f in fields if f.startswith("default:")]

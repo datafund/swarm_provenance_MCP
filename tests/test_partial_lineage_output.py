@@ -103,7 +103,7 @@ class TestToolOutput:
         assert f"   Read error: {label}" in text.splitlines()
         assert "Read failed:" not in text
         assert _next(text) == ["_next: get_provenance_chain"]
-        assert _retry(text) == f"Retry: call get_provenance_chain with swarm_hash {B}"
+        assert _retry(text) == f"Retry: call get_provenance_chain with data_hash {B}"
 
     async def test_depth_only_banner_suggests_larger_max_depth(self):
         text = await _run(
@@ -119,7 +119,7 @@ class TestToolOutput:
         assert "read failed" not in head
         assert _next(text) == ["_next: get_provenance_chain"]
         assert _retry(text) == (
-            f"Retry: call get_provenance_chain with swarm_hash {A} "
+            f"Retry: call get_provenance_chain with data_hash {A} "
             "and a max_depth larger than 1"
         )
 
@@ -131,7 +131,7 @@ class TestToolOutput:
             {"swarm_hash": A, "max_depth": 50},
         )
         assert _next(text) == ["_next: get_provenance_chain"]
-        assert _retry(text) == f"Retry: call get_provenance_chain with swarm_hash {B}"
+        assert _retry(text) == f"Retry: call get_provenance_chain with data_hash {B}"
         assert "Not expanded: max_depth reached" in text
 
     @pytest.mark.parametrize("count,word", [(1, "node"), (2, "nodes")])
@@ -154,7 +154,7 @@ class TestToolOutput:
         assert head.startswith("INCOMPLETE")
         assert note in head
         assert _next(text) == ["_next: get_provenance_chain"]
-        assert _retry(text) == f"Retry: call get_provenance_chain with swarm_hash {A}"
+        assert _retry(text) == f"Retry: call get_provenance_chain with data_hash {A}"
         assert (
             "A retry may return the same result while the event index cannot "
             "be built; check chain_health." in head
@@ -187,7 +187,7 @@ class TestToolOutput:
         assert last in text.split("Provenance Chain")[0]
         assert _next(text) == ["_next: get_provenance_chain"]
         assert _retry(text) == (
-            f"Retry: call get_provenance_chain with swarm_hash {last}"
+            f"Retry: call get_provenance_chain with data_hash {last}"
         )
 
     async def test_banner_list_is_capped(self):
@@ -247,7 +247,7 @@ class TestHostileValues:
         assert "y" * 200 not in text
         # No valid hash to retry: _next falls back to the queried hash.
         assert _next(text) == ["_next: get_provenance_chain"]
-        assert _retry(text) == f"Retry: call get_provenance_chain with swarm_hash {A}"
+        assert _retry(text) == f"Retry: call get_provenance_chain with data_hash {A}"
 
     async def test_hostile_read_error_label_is_flattened(self):
         rec = _record(B, parents=[A], read_error=HOSTILE)

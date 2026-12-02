@@ -180,6 +180,23 @@ class TestHashTerms:
         ]
         assert found == []
 
+    @pytest.mark.parametrize(
+        "doc", [README, SKILL, SKILLS, ECOSYSTEM], ids=lambda p: p.name
+    )
+    def test_docs_teach_data_hash_not_swarm_hash(self, doc):
+        """swarm_hash is a deprecated alias of data_hash: no example passes
+        it, and every line that names it says it is deprecated."""
+        text = doc.read_text(encoding="utf-8")
+        assert "swarm_hash=" not in text
+        assert '"swarm_hash":' not in text
+        for line in text.splitlines():
+            if "swarm_hash" in line:
+                assert "deprecated" in line.lower(), (doc.name, line)
+
+    def test_agent_texts_pass_data_hash(self, tools):
+        for name, text in _all_agent_texts(tools).items():
+            assert "swarm_hash=" not in text, name
+
     def test_no_branch_that_anchors_the_swarm_reference(self, tools):
         for name, text in _all_agent_texts(tools).items():
             assert "the Swarm reference itself" not in text, name

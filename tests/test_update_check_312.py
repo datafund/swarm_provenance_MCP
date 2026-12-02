@@ -409,3 +409,39 @@ class TestDeadline:
             assert text == baseline
         finally:
             release.set()
+
+
+class TestEmptySettingValues:
+    """A client template can pass an empty value for an optional variable;
+    the server must start with the default instead of refusing it."""
+
+    @pytest.mark.parametrize("value", ["", "  "])
+    def test_empty_update_check_is_on(self, value):
+        with patch.dict(os.environ, {"UPDATE_CHECK": value}, clear=True):
+            assert Settings(_env_file=None).update_check is True
+
+    @pytest.mark.parametrize("value", ["", "  "])
+    def test_empty_chain_require_confirm_is_unset(self, value):
+        with patch.dict(os.environ, {"CHAIN_REQUIRE_CONFIRM": value}, clear=True):
+            assert Settings(_env_file=None).chain_require_confirm is None
+
+    @pytest.mark.parametrize(
+        ("name", "field", "value", "expected"),
+        [
+            ("UPDATE_CHECK", "update_check", "false", False),
+            ("UPDATE_CHECK", "update_check", "true", True),
+            ("CHAIN_REQUIRE_CONFIRM", "chain_require_confirm", "true", True),
+            ("CHAIN_REQUIRE_CONFIRM", "chain_require_confirm", "false", False),
+        ],
+    )
+    def test_explicit_values_still_parse(self, name, field, value, expected):
+        with patch.dict(os.environ, {name: value}, clear=True):
+            assert getattr(Settings(_env_file=None), field) is expected
+
+    @pytest.mark.parametrize("name", ["UPDATE_CHECK", "CHAIN_REQUIRE_CONFIRM"])
+    def test_garbage_is_still_refused(self, name):
+        from swarm_provenance_mcp.config import ConfigurationError, load_settings
+
+        with patch.dict(os.environ, {name: "maybe"}, clear=True):
+            with pytest.raises(ConfigurationError, match=name):
+                load_settings()

@@ -193,12 +193,21 @@ class Settings(BaseSettings):
         description="Maximum duration_hours accepted by purchase_stamp and extend_stamp",
     )
 
-    @field_validator("chain_enabled", mode="before")
+    @field_validator("chain_enabled", "chain_require_confirm", mode="before")
     @classmethod
-    def _empty_chain_enabled_is_unset(cls, value):
-        # A client template can pass CHAIN_ENABLED="": treat it as unset.
+    def _empty_optional_bool_is_unset(cls, value):
+        # A client template can pass CHAIN_ENABLED="" or CHAIN_REQUIRE_CONFIRM="":
+        # treat it as unset.
         if isinstance(value, str) and not value.strip():
             return None
+        return value
+
+    @field_validator("update_check", mode="before")
+    @classmethod
+    def _empty_update_check_is_default(cls, value):
+        # UPDATE_CHECK="" from a client template means the default (on).
+        if isinstance(value, str) and not value.strip():
+            return True
         return value
 
     @field_validator("swarm_gateway_url")

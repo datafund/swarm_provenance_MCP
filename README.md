@@ -771,7 +771,7 @@ docker build -t swarm-provenance-mcp .
 To tag with a specific version:
 
 ```bash
-docker build --build-arg VERSION=0.3.1 -t swarm-provenance-mcp:0.3.1 .
+docker build --build-arg VERSION=0.3.2 -t swarm-provenance-mcp:0.3.2 .
 ```
 
 ### Running

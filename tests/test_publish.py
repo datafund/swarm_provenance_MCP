@@ -357,3 +357,10 @@ def test_registry_job_runs_after_pypi_with_oidc_and_a_verified_publisher(workflo
         "./mcp-publisher publish",
     )]
     assert order == sorted(order)
+
+
+def test_homepage_is_the_toolkit_hub_repository(server_json):
+    """The toolkit's homepage is the hub repo, not the web app (decided 2026-12-02)."""
+    hub = "https://github.com/datafund/provenance"
+    assert server_json["websiteUrl"] == hub
+    assert f'Homepage = "{hub}"' in (ROOT / "pyproject.toml").read_text()

@@ -41,7 +41,7 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/datafund/swarm_provenance_MCP"
+Homepage = "https://github.com/datafund/provenance"
 Repository = "https://github.com/datafund/swarm_provenance_MCP"
 Issues = "https://github.com/datafund/swarm_provenance_MCP/issues"
 Documentation = "https://github.com/datafund/swarm_provenance_MCP#readme"

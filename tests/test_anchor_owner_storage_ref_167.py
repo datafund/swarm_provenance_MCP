@@ -627,7 +627,7 @@ class TestTrailingNewline:
     async def test_refused_as_invalid(self, arguments):
         result, text, client = await _call(arguments)
         assert result.isError
-        assert "Validation error: Invalid reference hash format" in text
+        assert "Validation error: Invalid hash format" in text
         client.anchor.assert_not_called()
         client.anchor_for.assert_not_called()
         client.fee_quote.assert_not_called()

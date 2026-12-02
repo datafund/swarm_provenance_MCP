@@ -553,10 +553,14 @@ TWO HASHES:
   record_transform and record_merge_transform take it.
 - Swarm reference: the Swarm address that upload_data returns (64 hex). storage_ref,
   download_data and lookup_by_storage_ref take it.
-- Example: upload_data returns a Swarm reference; the data hash is the SHA-256 of the
-  uploaded bytes (download_data prints it as "SHA-256 of the original bytes", also
-  for a notary-signed upload); then
+- Example: upload_data returns a Swarm reference; for an unsigned upload, the data
+  hash is the SHA-256 of the uploaded bytes (download_data prints it as "SHA-256 of
+  the original bytes"); then
   anchor_hash(swarm_hash=<data hash>, storage_ref=<Swarm reference>).
+- For a notary-signed upload, the data hash is the SHA-256 of the data field as
+  canonical JSON (Python json.dumps(data, sort_keys=True, separators=(',', ':'))),
+  the value the notary signs. This server does not compute it: download_data's
+  SHA-256 line is then the hash of the stored signed document, not the data hash.
 - A record that an older workflow or the Swarm Provenance CLI anchored with a Swarm
   reference as its key can be checked by passing that Swarm reference.
 
@@ -596,8 +600,10 @@ PROVENANCE RULES (critical):
 CHAIN WORKFLOW — store with on-chain provenance:
 health_check → list_stamps (use a "Usable" stamp if there is one) → purchase_stamp
 (only if none is usable, after the user's approval) → check_stamp_health → upload_data
-→ anchor_hash(swarm_hash=<data hash>; after the user's approval) → verify_hash
-The data hash is the SHA-256 of the data.
+→ anchor_hash(swarm_hash=<data hash>, storage_ref=<Swarm reference>; after the
+user's approval) → verify_hash
+The data hash is the SHA-256 of the data, the Swarm reference is what upload_data
+returned.
 
 CHAIN WORKFLOW — store with storage reference linking:
 health_check → list_stamps (use a "Usable" stamp if there is one) → purchase_stamp
@@ -642,6 +648,17 @@ NOTARY_NOT_CONFIRMED_TEXT = (
 
 # Validation patterns
 STAMP_ID_PATTERN = re.compile(r"^[a-fA-F0-9]{64}$")
+# The data hash of a notary-signed upload (#312): what the gateway's notary
+# signs (swarm_connect app/services/provenance.py sign_document) and what
+# the SDK's content_hash covers for raw documents.
+_NOTARY_DATA_HASH = (
+    'For a notary-signed upload, the data hash is the SHA-256 of the data '
+    'field as canonical JSON (Python json.dumps(data, sort_keys=True, '
+    "separators=(',', ':'))), the value the notary signs; this server does "
+    "not compute it, and download_data's SHA-256 line is then the hash of "
+    'the stored signed document, not the data hash.'
+)
+
 REFERENCE_HASH_PATTERN = re.compile(r"^[a-fA-F0-9]{64}$")
 # A Swarm reference to download: 64 hex characters, or 128 for an encrypted
 # reference (reference plus decryption key). Chain tools take bytes32, so they
@@ -768,7 +785,8 @@ def validate_and_clean_reference_hash(reference: str) -> str:
     # Validate format
     if not REFERENCE_HASH_PATTERN.fullmatch(reference):
         raise ValueError(
-            f"Invalid reference hash format. Expected 64-character hexadecimal string (without 0x prefix), got: {reference}"
+            "Invalid hash format. Expected a 64-character hexadecimal data hash "
+            f"or Swarm reference (without 0x prefix), got: {reference}"
         )
 
     return reference
@@ -1581,7 +1599,10 @@ def _no_writable_stamp_text(
                 f"{_REPEAT_TO_OPERATOR}"
             )
         return f"No stamp this server can write to{detail} {check}"
-    return f"No stamp this server can write to{detail} Purchase a stamp with purchase_stamp"
+    return (
+        f"No stamp this server can write to{detail} Purchase a stamp with "
+        "purchase_stamp, only after the user approves its duration and size"
+    )
 
 
 def _no_writable_stamp_next(
@@ -2385,7 +2406,7 @@ def create_server() -> Server:
             ),
             Tool(
                 name="upload_data",
-                description="Upload data to the Swarm network using a usable postage stamp. Takes a usable stamp_id: one that list_stamps marks Usable, or, only if none is usable and the user approved the purchase, one from purchase_stamp. Confirm the stamp is ready with check_stamp_health before uploading. Max 4KB per upload. Returns the Swarm reference (64 hex characters): pass it to download_data to retrieve the content later, and as storage_ref to anchor_hash. The data hash that the chain tools take is the SHA-256 of the uploaded bytes, which this tool does not return.",
+                description="Upload data to the Swarm network using a usable postage stamp. Takes a usable stamp_id: one that list_stamps marks Usable, or, only if none is usable and the user approved the purchase, one from purchase_stamp. Confirm the stamp is ready with check_stamp_health before uploading. Max 4KB per upload. Returns the Swarm reference (64 hex characters): pass it to download_data to retrieve the content later, and as storage_ref to anchor_hash. For an unsigned upload, the data hash that the chain tools take is the SHA-256 of the uploaded bytes, which this tool does not return. For a notary-signed upload it is not: see anchor_hash (this server does not compute it).",
                 inputSchema={
                     "type": "object",
                     "properties": {
@@ -2432,7 +2453,7 @@ def create_server() -> Server:
             ),
             Tool(
                 name="download_data",
-                description="Download data from the Swarm network using a Swarm reference, retrieved through the gateway's Bee node. The reference can come from upload_data or any other Swarm upload. Returns the decoded content for text/JSON, or size and type metadata for binary data, plus the SHA-256 of the bytes (the data hash that the chain tools take) and a 'Reference check' line. The content is 'verified' only when it is at most 4096 bytes and its single-chunk Swarm address equals the reference. Otherwise the check says 'not checked' and why: references from upload_data most likely name a /bzz manifest, which this server cannot check; the content is larger than one chunk; or the reference is encrypted. Treat unchecked content as unverified. A not-found result says whether the gateway is connected to the Swarm network — do not re-upload when it is not.",
+                description="Download data from the Swarm network using a Swarm reference, retrieved through the gateway's Bee node. The reference can come from upload_data or any other Swarm upload. Returns the decoded content for text/JSON, or size and type metadata for binary data, plus the SHA-256 of the bytes (for content stored by an unsigned upload_data, the data hash that the chain tools take; for a notary-signed upload it is the hash of the signed document, not the data hash, see anchor_hash) and a 'Reference check' line. The content is 'verified' only when it is at most 4096 bytes and its single-chunk Swarm address equals the reference. Otherwise the check says 'not checked' and why: references from upload_data most likely name a /bzz manifest, which this server cannot check; the content is larger than one chunk; or the reference is encrypted. Treat unchecked content as unverified. A not-found result says whether the gateway is connected to the Swarm network — do not re-upload when it is not.",
                 inputSchema={
                     "type": "object",
                     "properties": {
@@ -2509,12 +2530,14 @@ def create_server() -> Server:
                             "data type. swarm_hash is the data hash: the SHA-256 of "
                             "the data (64 hex). storage_ref is the Swarm reference "
                             "that upload_data returned; the two must differ. "
-                            "Example: upload_data returns a Swarm reference; the "
-                            "data hash is the SHA-256 of the uploaded bytes (or the "
-                            "'SHA-256 of the original bytes' line of download_data, "
-                            "also for a notary-signed upload); then call "
+                            "Example: upload_data returns a Swarm reference; for an "
+                            "unsigned upload, the data hash is the SHA-256 of the "
+                            "uploaded bytes (the 'SHA-256 of the original bytes' "
+                            "line of download_data); then call "
                             "anchor_hash(swarm_hash=<data hash>, storage_ref=<Swarm "
-                            "reference>). Costs gas — requires a funded "
+                            "reference>). "
+                            + _NOTARY_DATA_HASH
+                            + " Costs gas — requires a funded "
                             "wallet (check with chain_balance). If the hash is "
                             "already registered to the expected owner (owner, or the "
                             "wallet), it returns the existing record without error. "
@@ -2985,7 +3008,12 @@ def create_server() -> Server:
                                 "Review my Swarm stamp inventory and recommend actions:\n\n"
                                 "list_stamps shows public stamps (accessMode 'shared'), which any gateway user can upload to, and can also show 'owned' and 'pool' stamps. This server sends no wallet, so the gateway refuses its uploads to 'owned' stamps (registered to the wallet that paid for them) and 'pool' stamps (gateway inventory). Only 'shared' stamps and stamps without an access mode are usable here. For production use with predictable capacity, recommend running your own Bee node or gateway.\n\n"
                                 "Steps:\n"
-                                "1. Call list_stamps to see all stamps. Its Status field says whether this server can upload to each stamp, and why not\n"
+                                "1. Call list_stamps with all=true to see every stamp "
+                                "(without it, list_stamps shows only the "
+                                f"{LIST_STAMPS_DEFAULT_SHOWN} usable stamps with the "
+                                "most time left). Its Status "
+                                "field says whether this server can upload to each "
+                                "stamp, and why not\n"
                                 "2. For stamps this server can use, check if usable, utilization, and TTL\n"
                                 "3. Call check_stamp_health on any stamp that looks concerning\n"
                                 "4. Recommend actions:\n"
@@ -3019,9 +3047,10 @@ def create_server() -> Server:
                 f"(size 'small' for small data).\n"
                 f"4. Poll check_stamp_health every 15 seconds until can_upload is true (up to 2 minutes)\n"
                 f"5. Call upload_data with the data and your stamp_id — save the Swarm reference it returns\n"
-                f"6. Take the data hash: the SHA-256 of the uploaded bytes, or the "
-                f"'SHA-256 of the original bytes' line of download_data on the Swarm "
-                f"reference (use that line for a notary-signed upload)\n"
+                f"6. Take the data hash. For an unsigned upload, it is the SHA-256 "
+                f"of the uploaded bytes, also shown as the 'SHA-256 of the original "
+                f"bytes' line of download_data on the Swarm reference. "
+                f"{_NOTARY_DATA_HASH}\n"
                 f"7. After the user's approval, call anchor_hash(swarm_hash="
                 f"<data hash>, storage_ref=<Swarm reference>). The two values "
                 f"must differ.\n"
@@ -3518,6 +3547,9 @@ async def handle_list_stamps(arguments: Dict[str, Any]) -> CallToolResult:
     stamp in gateway order. Hints and _next always use the full list.
     """
     show_all = arguments.get("all", False)
+    if show_all is None:
+        # Some MCP clients send null for an optional parameter they leave unset.
+        show_all = False
     if not isinstance(show_all, bool):
         error_msg = "Validation error: all must be true or false"
         return CallToolResult(
@@ -3552,7 +3584,11 @@ async def handle_list_stamps(arguments: Dict[str, Any]) -> CallToolResult:
         else:
             shown_stamps = _top_usable_stamps(stamps)
         if not stamps:
-            response_text = "📭 No stamps found.\n\n💡 Use the 'purchase_stamp' tool to create your first stamp!"
+            response_text = (
+                "📭 No stamps found.\n\n💡 To create your first stamp, use the "
+                "'purchase_stamp' tool, only after the user approves its duration "
+                "and size."
+            )
         else:
             if show_all:
                 response_text = f"📋 Found {len(stamps)} stamp(s):\n\n"
@@ -3931,8 +3967,11 @@ async def handle_upload_data(arguments: Dict[str, Any]) -> CallToolResult:
         if sign:
             response_text += f"   Signing: {sign} (requested)\n"
         response_text += f"\n🔗 Retrieval Information:\n"
-        response_text += f"   Reference Hash: `{reference}`\n"
-        response_text += f"   💡 Copy this reference hash to download your data later using the 'download_data' tool."
+        response_text += f"   Swarm Reference: `{reference}`\n"
+        response_text += (
+            "   💡 Copy this Swarm reference to download your data later using "
+            "the 'download_data' tool."
+        )
 
         if sign:
             # The gateway's upload answer has no signature fields (it is
@@ -4178,7 +4217,7 @@ def _describe_download(reference: str, data: bytes) -> Tuple[str, Optional[str]]
             f"📊 File Information:\n"
             f"   Size: {size:,} bytes\n"
             f"   Type: Binary data (not valid UTF-8, so not shown)\n"
-            f"   SHA-256: {hashlib.sha256(data).hexdigest()}\n\n"
+            f"   SHA-256 of the original bytes: {hashlib.sha256(data).hexdigest()}\n\n"
             "💡 This appears to be binary data (images, documents, etc.). "
             "To save it, you would need to write the bytes to a file."
         ), None

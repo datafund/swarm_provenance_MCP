@@ -65,7 +65,7 @@ This MCP server is specifically designed for provenance data use cases, leveragi
 The server needs outbound HTTPS. In a sandbox with an egress allowlist, allow these hosts, or the tool calls fail with connection errors:
 
 - The gateway: `provenance-gateway.datafund.io` by default, or the host in `SWARM_GATEWAY_URL`.
-- The chain RPC, when a chain tool or `health_check` runs (the read-only chain tools are on by default; `CHAIN_ENABLED=false` turns them off). On `base-sepolia` (the default): the RPC `sepolia.base.org`, and the fallbacks the server tries after it, in order: `base-sepolia-rpc.publicnode.com`, `base-sepolia.drpc.org` and `base-sepolia.gateway.tenderly.co`. With `CHAIN_NAME=base`: `mainnet.base.org`, `base-rpc.publicnode.com` and `base.drpc.org`. `CHAIN_RPC_URL` and `CHAIN_RPC_URLS` replace these hosts.
+- The chain RPC, when a chain tool or `health_check` runs (the read-only chain tools are on by default; `CHAIN_ENABLED=false` turns them off). On `base-sepolia` (the default): the RPC `sepolia.base.org`, and the fallbacks the server tries after it, in order: `base-sepolia-rpc.publicnode.com`, `base-sepolia.drpc.org` and `base-sepolia.gateway.tenderly.co`. With `CHAIN_NAME=base`: `mainnet.base.org`, `base-rpc.publicnode.com` and `base.drpc.org`. `CHAIN_RPC_URL` replaces the primary RPC; set alone, it also drops the preset fallbacks, so the server calls only that host. `CHAIN_RPC_URLS` (comma-separated) replaces the fallbacks; set alone, the preset primary stays first. Set both, and the server calls `CHAIN_RPC_URL`, then the `CHAIN_RPC_URLS` hosts in order.
 - `pypi.org`: `health_check` asks it whether a newer release exists (2-second timeouts, the answer is kept for a day). `UPDATE_CHECK=false` turns this off. `uvx` also needs PyPI the first time it runs the package.
 
 ### From PyPI
@@ -349,7 +349,7 @@ Extend an existing stamp with additional duration.
 ```
 
 #### `upload_data`
-Upload data to the Swarm network with stamp validation. Returns the Swarm reference of the data. The data hash that the chain tools take is the SHA-256 of the uploaded bytes; this tool does not return it.
+Upload data to the Swarm network with stamp validation. Returns the Swarm reference of the data. For an unsigned upload, the data hash that the chain tools take is the SHA-256 of the uploaded bytes; this tool does not return it. For a notary-signed upload it is not: see `anchor_hash` (this server does not compute it).
 
 **Parameters:**
 - `data` (string): Data content to upload (max 4096 bytes)
@@ -379,7 +379,7 @@ A signing failure inside the gateway, for example an unusable notary key, return
 The gateway stores the signed document as `application/json`, whatever `content_type` you send. The result reports the input size as "before signing", because the stored document is larger. The gateway's upload answer has no signature details, so the result says that a notary signature was requested and that the tool did not confirm it. To check the signature, read the `signatures` entry of the stored document (`download_data` returns it) and compare its `signer` with the address that `get_notary_info` returns.
 
 #### `download_data`
-Download data from the Swarm network using a Swarm reference. The result includes the SHA-256 of the bytes, which is the data hash that the chain tools take.
+Download data from the Swarm network using a Swarm reference. The result includes the SHA-256 of the bytes. For content stored by an unsigned `upload_data`, that is the data hash that the chain tools take; for a notary-signed upload it is the hash of the stored signed document, not the data hash (see `anchor_hash`).
 
 **Parameters:**
 - `reference` (string): Swarm reference of the data to download: 64 hexadecimal characters, or 128 for an encrypted reference. Chain tools take only 64-character hashes
@@ -491,7 +491,7 @@ Test blockchain RPC connectivity for on-chain provenance. Returns connection sta
 ```
 
 #### `anchor_hash` *(optional — requires `CHAIN_ENABLED=true` and `PROVENANCE_WALLET_KEY`)*
-Register a data hash on the blockchain, creating an immutable provenance record with owner, timestamp, and data type. `swarm_hash` is the data hash: the SHA-256 of the data. `storage_ref` is the Swarm reference that `upload_data` returned; the two must differ. Example: `upload_data` returns a Swarm reference; the data hash is the SHA-256 of the uploaded bytes (or the `SHA-256 of the original bytes` line of `download_data`, also for a notary-signed upload); then call `anchor_hash(swarm_hash=<data hash>, storage_ref=<Swarm reference>)`. Costs gas. If the hash is already registered to the expected owner (`owner`, or the wallet address), it returns the existing record without error. With `storage_ref`, this holds only when the record already links the same storage reference; otherwise it returns an error that shows the existing reference. If another address owns the record, it returns an error that shows both addresses, and it sends no transaction.
+Register a data hash on the blockchain, creating an immutable provenance record with owner, timestamp, and data type. `swarm_hash` is the data hash: the SHA-256 of the data. `storage_ref` is the Swarm reference that `upload_data` returned; the two must differ. Example: `upload_data` returns a Swarm reference; for an unsigned upload, the data hash is the SHA-256 of the uploaded bytes (the `SHA-256 of the original bytes` line of `download_data`); then call `anchor_hash(swarm_hash=<data hash>, storage_ref=<Swarm reference>)`. For a notary-signed upload, the data hash is the SHA-256 of the `data` field as canonical JSON (Python `json.dumps(data, sort_keys=True, separators=(',', ':'))`), the value the notary signs; this server does not compute it, and the `download_data` line is then the hash of the stored signed document. Costs gas. If the hash is already registered to the expected owner (`owner`, or the wallet address), it returns the existing record without error. With `storage_ref`, this holds only when the record already links the same storage reference; otherwise it returns an error that shows the existing reference. If another address owns the record, it returns an error that shows both addresses, and it sends no transaction.
 
 **Parameters:**
 - `swarm_hash` (string, required): The data hash to anchor: the SHA-256 of the data, 64 hex characters

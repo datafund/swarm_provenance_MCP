@@ -1013,6 +1013,28 @@ def _writes_disabled_recommendation() -> str:
     )
 
 
+CHAIN_MODULE_MISSING_TEXT = (
+    "Chain module not available. Reinstall with: pip install -e . "
+    "(web3/eth-account should be included)"
+)
+
+CHAIN_OFF_TEXT = (
+    "Chain tools are not available: CHAIN_ENABLED=false turned them off. To "
+    "turn them "
+    "back on, remove CHAIN_ENABLED (the read-only chain tools are on by "
+    "default) or set CHAIN_ENABLED=true (all chain tools; the write tools also "
+    "need PROVENANCE_WALLET_KEY), then restart the server."
+)
+
+
+def _chain_unavailable_text() -> str:
+    """Error text of a chain tool called while the chain module is not
+    loaded: CHAIN_ENABLED=false, or the dependencies are really missing."""
+    if _chain_mode() == "off":
+        return CHAIN_OFF_TEXT
+    return CHAIN_MODULE_MISSING_TEXT
+
+
 def _no_write_client_text(no_wallet_text: str) -> str:
     """Error text for a write tool without a usable wallet client."""
     if _chain_mode() == "read":
@@ -5080,7 +5102,7 @@ async def handle_chain_balance(arguments: Dict[str, Any]) -> CallToolResult:
                 TextContent(
                     type="text",
                     text=_format_error(
-                        "Chain module not available. Reinstall with: pip install -e . (web3/eth-account should be included)",
+                        _chain_unavailable_text(),
                         retryable=False,
                     ),
                 )
@@ -5149,7 +5171,7 @@ async def handle_chain_health(arguments: Dict[str, Any]) -> CallToolResult:
                 TextContent(
                     type="text",
                     text=_format_error(
-                        "Chain module not available. Reinstall with: pip install -e . (web3/eth-account should be included)",
+                        _chain_unavailable_text(),
                         retryable=False,
                     ),
                 )
@@ -5310,7 +5332,7 @@ async def handle_anchor_hash(arguments: Dict[str, Any]) -> CallToolResult:
                 TextContent(
                     type="text",
                     text=_format_error(
-                        "Chain module not available. Reinstall with: pip install -e . (web3/eth-account should be included)",
+                        _chain_unavailable_text(),
                         retryable=False,
                     ),
                 )
@@ -5626,7 +5648,7 @@ async def handle_verify_hash(arguments: Dict[str, Any]) -> CallToolResult:
                 TextContent(
                     type="text",
                     text=_format_error(
-                        "Chain module not available. Reinstall with: pip install -e . (web3/eth-account should be included)",
+                        _chain_unavailable_text(),
                         retryable=False,
                     ),
                 )
@@ -5744,7 +5766,7 @@ async def handle_get_provenance(arguments: Dict[str, Any]) -> CallToolResult:
                 TextContent(
                     type="text",
                     text=_format_error(
-                        "Chain module not available. Reinstall with: pip install -e . (web3/eth-account should be included)",
+                        _chain_unavailable_text(),
                         retryable=False,
                     ),
                 )
@@ -5854,7 +5876,7 @@ async def handle_record_transform(arguments: Dict[str, Any]) -> CallToolResult:
                 TextContent(
                     type="text",
                     text=_format_error(
-                        "Chain module not available. Reinstall with: pip install -e . (web3/eth-account should be included)",
+                        _chain_unavailable_text(),
                         retryable=False,
                     ),
                 )
@@ -6122,7 +6144,7 @@ async def handle_record_merge_transform(arguments: Dict[str, Any]) -> CallToolRe
                 TextContent(
                     type="text",
                     text=_format_error(
-                        "Chain module not available. Reinstall with: pip install -e . (web3/eth-account should be included)",
+                        _chain_unavailable_text(),
                         retryable=False,
                     ),
                 )
@@ -6359,7 +6381,7 @@ async def handle_get_provenance_chain(arguments: Dict[str, Any]) -> CallToolResu
                 TextContent(
                     type="text",
                     text=_format_error(
-                        "Chain module not available. Reinstall with: pip install -e . (web3/eth-account should be included)",
+                        _chain_unavailable_text(),
                         retryable=False,
                     ),
                 )
@@ -6504,7 +6526,7 @@ async def handle_set_storage_ref(arguments: Dict[str, Any]) -> CallToolResult:
                 TextContent(
                     type="text",
                     text=_format_error(
-                        "Chain module not available. Reinstall with: pip install -e . (web3/eth-account should be included)",
+                        _chain_unavailable_text(),
                         retryable=False,
                     ),
                 )
@@ -6705,7 +6727,7 @@ async def handle_lookup_by_storage_ref(arguments: Dict[str, Any]) -> CallToolRes
                 TextContent(
                     type="text",
                     text=_format_error(
-                        "Chain module not available. Reinstall with: pip install -e . (web3/eth-account should be included)",
+                        _chain_unavailable_text(),
                         retryable=False,
                     ),
                 )

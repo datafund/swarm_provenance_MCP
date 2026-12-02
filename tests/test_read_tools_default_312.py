@@ -350,3 +350,46 @@ class TestHintsInDefaultMode:
             assert f"_next: {hidden}" not in text
             related = [x for x in text.splitlines() if x.startswith("_related")]
             assert not any(hidden in line for line in related)
+
+
+class TestChainToolCalledWhileUnavailable:
+    """A chain tool called by name while the chain module is not loaded."""
+
+    TOOL_ARGS = {
+        "verify_hash": {"data_hash": "c" * 64},
+        "get_provenance": {"data_hash": "c" * 64},
+        "get_provenance_chain": {"data_hash": "c" * 64},
+        "lookup_by_storage_ref": {"storage_ref": "f" * 64},
+        "chain_health": {},
+        "anchor_hash": {"data_hash": "c" * 64},
+        "chain_balance": {},
+    }
+
+    @pytest.mark.parametrize("tool", sorted(TOOL_ARGS))
+    async def test_false_says_chain_enabled_turned_them_off(self, monkeypatch, tool):
+        monkeypatch.setattr(srv, "CHAIN_AVAILABLE", False)
+        monkeypatch.setattr(srv.settings, "chain_enabled", False)
+        result = await call_tool_directly(
+            srv.create_server(), tool, self.TOOL_ARGS[tool]
+        )
+        text = result.content[0].text
+        assert result.isError
+        assert "CHAIN_ENABLED=false turned them off" in text
+        assert "remove CHAIN_ENABLED" in text
+        assert "CHAIN_ENABLED=true" in text
+        assert "pip install" not in text
+
+    @pytest.mark.parametrize("mode", [None, True])
+    @pytest.mark.parametrize("tool", sorted(TOOL_ARGS))
+    async def test_missing_module_keeps_the_reinstall_text(
+        self, monkeypatch, tool, mode
+    ):
+        monkeypatch.setattr(srv, "CHAIN_AVAILABLE", False)
+        monkeypatch.setattr(srv.settings, "chain_enabled", mode)
+        result = await call_tool_directly(
+            srv.create_server(), tool, self.TOOL_ARGS[tool]
+        )
+        text = result.content[0].text
+        assert result.isError
+        assert "Chain module not available. Reinstall with: pip install -e ." in text
+        assert "turned them off" not in text

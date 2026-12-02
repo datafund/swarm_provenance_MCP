@@ -85,7 +85,7 @@ class Settings(BaseSettings):
     )
 
     mcp_server_version: str = Field(
-        default="0.3.1",
+        default="0.3.2",
         description="Version of the MCP server",
     )
 

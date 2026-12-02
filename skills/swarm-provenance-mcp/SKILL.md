@@ -181,7 +181,7 @@ A receipt is a Swarm reference whose content is stored on Swarm and whose hash i
 ```text
 download_data(reference="<REFERENCE>")
 lookup_by_storage_ref(storage_ref="<REFERENCE>")
-verify_hash(swarm_hash="<Data Hash from lookup_by_storage_ref>")
+verify_hash(data_hash="<Data Hash from lookup_by_storage_ref>")
 ```
 
 What a verified result looks like:
@@ -203,7 +203,7 @@ Call `list_stamps` and use a stamp with Status `Usable`. Buy a stamp with `purch
 
 ## Step 3: anchor within the budget
 
-With `CHAIN_ENABLED=true`, a funded wallet and the caps set, call `chain_balance`, then `anchor_hash`. Get the user's approval before you call `anchor_hash`; on mainnet, follow the quote flow (see [Spending rules](#spending-rules)). Pass the data hash (the SHA-256 of the data) as `swarm_hash` and the Swarm reference that `upload_data` returned as `storage_ref`: `anchor_hash(swarm_hash=<data hash>, storage_ref=<Swarm reference>)`. `upload_data` does not return the data hash; for an unsigned upload, `download_data` prints it as `SHA-256 of the original bytes`. For a notary-signed upload, that line is the hash of the stored signed document: the data hash is the SHA-256 of the `data` field as canonical JSON, which this server does not compute (see `provenance://skills`). `provenance://skills` has a worked example.
+With `CHAIN_ENABLED=true`, a funded wallet and the caps set, call `chain_balance`, then `anchor_hash`. Get the user's approval before you call `anchor_hash`; on mainnet, follow the quote flow (see [Spending rules](#spending-rules)). Pass the data hash (the SHA-256 of the data) as `data_hash` and the Swarm reference that `upload_data` returned as `storage_ref`: `anchor_hash(data_hash=<data hash>, storage_ref=<Swarm reference>)`. `swarm_hash`, the old name of `data_hash`, still works but is deprecated. `upload_data` does not return the data hash; for an unsigned upload, `download_data` prints it as `SHA-256 of the original bytes`. For a notary-signed upload, that line is the hash of the stored signed document: the data hash is the SHA-256 of the `data` field as canonical JSON, which this server does not compute (see `provenance://skills`). `provenance://skills` has a worked example.
 
 ## Lineage
 

@@ -491,10 +491,10 @@ Test blockchain RPC connectivity for on-chain provenance. Returns connection sta
 ```
 
 #### `anchor_hash` *(optional — requires `CHAIN_ENABLED=true` and `PROVENANCE_WALLET_KEY`)*
-Register a data hash on the blockchain, creating an immutable provenance record with owner, timestamp, and data type. `swarm_hash` is the data hash: the SHA-256 of the data. `storage_ref` is the Swarm reference that `upload_data` returned; the two must differ. Example: `upload_data` returns a Swarm reference; for an unsigned upload, the data hash is the SHA-256 of the uploaded bytes (the `SHA-256 of the original bytes` line of `download_data`); then call `anchor_hash(swarm_hash=<data hash>, storage_ref=<Swarm reference>)`. For a notary-signed upload, the data hash is the SHA-256 of the `data` field as canonical JSON (Python `json.dumps(data, sort_keys=True, separators=(',', ':'))`), the value the notary signs; this server does not compute it, and the `download_data` line is then the hash of the stored signed document. Costs gas. If the hash is already registered to the expected owner (`owner`, or the wallet address), it returns the existing record without error. With `storage_ref`, this holds only when the record already links the same storage reference; otherwise it returns an error that shows the existing reference. If another address owns the record, it returns an error that shows both addresses, and it sends no transaction.
+Register a data hash on the blockchain, creating an immutable provenance record with owner, timestamp, and data type. `data_hash` is the data hash: the SHA-256 of the data. `storage_ref` is the Swarm reference that `upload_data` returned; the two must differ. Example: `upload_data` returns a Swarm reference; for an unsigned upload, the data hash is the SHA-256 of the uploaded bytes (the `SHA-256 of the original bytes` line of `download_data`); then call `anchor_hash(swarm_hash=<data hash>, storage_ref=<Swarm reference>)`. For a notary-signed upload, the data hash is the SHA-256 of the `data` field as canonical JSON (Python `json.dumps(data, sort_keys=True, separators=(',', ':'))`), the value the notary signs; this server does not compute it, and the `download_data` line is then the hash of the stored signed document. Costs gas. If the hash is already registered to the expected owner (`owner`, or the wallet address), it returns the existing record without error. With `storage_ref`, this holds only when the record already links the same storage reference; otherwise it returns an error that shows the existing reference. If another address owns the record, it returns an error that shows both addresses, and it sends no transaction.
 
 **Parameters:**
-- `swarm_hash` (string, required): The data hash to anchor: the SHA-256 of the data, 64 hex characters
+- `data_hash` (string, required): The data hash to anchor: the SHA-256 of the data, 64 hex characters. `swarm_hash`, its old name, is deprecated but still accepted
 - `data_type` (string): Data type/category (default: `swarm-provenance`). Must not be empty or only whitespace; at most 64 characters and 64 UTF-8 bytes
 - `owner` (string): Ethereum address to register as owner (defaults to wallet address; requires delegate authorization for other addresses). The wallet's own address and the zero address are refused; a mixed-case address must have a valid EIP-55 checksum
 - `storage_ref` (string): Optional Swarm reference to link bidirectionally: the 64-character hex reference that `upload_data` returned. Enables reverse lookup via `lookup_by_storage_ref`. Works with or without `owner`. With `owner`, the server calls the `registerDataFor` overload that takes a storage reference. A reference equal to `swarm_hash` or all zeros is refused
@@ -506,7 +506,7 @@ Register a data hash on the blockchain, creating an immutable provenance record 
 {
   "name": "anchor_hash",
   "arguments": {
-    "swarm_hash": "a1b2c3d4e5f6789abcdef0123456789abcdef0123456789abcdef0123456789a",
+    "data_hash": "a1b2c3d4e5f6789abcdef0123456789abcdef0123456789abcdef0123456789a",
     "data_type": "provenance-metadata"
   }
 }
@@ -516,7 +516,7 @@ Register a data hash on the blockchain, creating an immutable provenance record 
 Check whether a data hash (the SHA-256 of the data) is registered on the blockchain. Returns verified status with basic provenance info (owner, timestamp, data type) if found. A record that an older workflow or the Swarm Provenance CLI anchored with a Swarm reference as its key can be checked by passing that Swarm reference. Read-only — no gas or wallet key required.
 
 **Parameters:**
-- `swarm_hash` (string, required): The data hash to verify: the SHA-256 of the data, 64 hex characters
+- `data_hash` (string, required): The data hash to verify: the SHA-256 of the data, 64 hex characters. `swarm_hash`, its old name, is deprecated but still accepted
 - `expected_owner` (string): Ethereum address the record must belong to. If the record belongs to another address, the result is an error that shows both addresses
 
 **Example:**
@@ -524,7 +524,7 @@ Check whether a data hash (the SHA-256 of the data) is registered on the blockch
 {
   "name": "verify_hash",
   "arguments": {
-    "swarm_hash": "a1b2c3d4e5f6789abcdef0123456789abcdef0123456789abcdef0123456789a"
+    "data_hash": "a1b2c3d4e5f6789abcdef0123456789abcdef0123456789abcdef0123456789a"
   }
 }
 ```
@@ -533,14 +533,14 @@ Check whether a data hash (the SHA-256 of the data) is registered on the blockch
 Retrieve the full on-chain provenance record for a data hash (the SHA-256 of the data). Returns owner, registration timestamp, data type, status, transformations, and accessors. A record that an older workflow or the Swarm Provenance CLI anchored with a Swarm reference as its key can be checked by passing that Swarm reference. Read-only — no gas or wallet key required.
 
 **Parameters:**
-- `swarm_hash` (string, required): The data hash to look up: the SHA-256 of the data, 64 hex characters
+- `data_hash` (string, required): The data hash to look up: the SHA-256 of the data, 64 hex characters. `swarm_hash`, its old name, is deprecated but still accepted
 
 **Example:**
 ```json
 {
   "name": "get_provenance",
   "arguments": {
-    "swarm_hash": "a1b2c3d4e5f6789abcdef0123456789abcdef0123456789abcdef0123456789a"
+    "data_hash": "a1b2c3d4e5f6789abcdef0123456789abcdef0123456789abcdef0123456789a"
   }
 }
 ```
@@ -608,7 +608,7 @@ The tool returns the nodes it could read. When the lineage is partial, the outpu
 The banner ends with a `Retry:` line: call `get_provenance_chain` on the named hash, or with a larger `max_depth`. RPC transport errors are not reported this way: the server fails over to the next RPC endpoint, or returns a retryable error.
 
 **Parameters:**
-- `swarm_hash` (string, required): The data hash to trace lineage for: the SHA-256 of the data, 64 hex characters. A record that an older workflow or the Swarm Provenance CLI anchored with a Swarm reference as its key can be checked by passing that Swarm reference.
+- `data_hash` (string, required): The data hash to trace lineage for: the SHA-256 of the data, 64 hex characters. `swarm_hash`, its old name, is deprecated but still accepted. A record that an older workflow or the Swarm Provenance CLI anchored with a Swarm reference as its key can be checked by passing that Swarm reference.
 - `max_depth` (integer): Maximum depth to traverse (default: 10, range: 1–50)
 
 **Example:**
@@ -616,7 +616,7 @@ The banner ends with a `Retry:` line: call `get_provenance_chain` on the named h
 {
   "name": "get_provenance_chain",
   "arguments": {
-    "swarm_hash": "a1b2c3d4e5f6789abcdef0123456789abcdef0123456789abcdef0123456789a",
+    "data_hash": "a1b2c3d4e5f6789abcdef0123456789abcdef0123456789abcdef0123456789a",
     "max_depth": 10
   }
 }

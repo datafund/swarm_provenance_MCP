@@ -7610,7 +7610,10 @@ class TestVerifyHashExpectedOwner:
         tool = next(t for t in inner.tools if t.name == "verify_hash")
         prop = tool.inputSchema["properties"]["expected_owner"]
         assert prop["pattern"] == "^0x[a-fA-F0-9]{40}$"
-        assert tool.inputSchema["required"] == ["swarm_hash"]
+        # data_hash or its deprecated alias swarm_hash; the handler refuses
+        # a call with neither.
+        assert tool.inputSchema["required"] == []
+        assert {"data_hash", "swarm_hash"} <= set(tool.inputSchema["properties"])
 
 
 async def test_anchor_hash_description_describes_owner_check():

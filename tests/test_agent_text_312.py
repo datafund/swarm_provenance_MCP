@@ -31,16 +31,16 @@ DOCS = [SKILLS, SKILL, README, ECOSYSTEM]
 
 DATA_HASH = "data hash"
 SWARM_REF = "Swarm reference"
-EXAMPLE = "anchor_hash(swarm_hash=<data hash>, storage_ref=<Swarm reference>)"
+EXAMPLE = "anchor_hash(data_hash=<data hash>, storage_ref=<Swarm reference>)"
 
 # tool -> {parameter: term}. Verified against the handlers: the chain tools
 # pass the value as the record key (bytes32), storage_ref as the linked
 # storage reference, download_data as the Swarm address.
 HASH_PARAMETERS = {
-    "anchor_hash": {"swarm_hash": DATA_HASH, "storage_ref": SWARM_REF},
-    "verify_hash": {"swarm_hash": DATA_HASH},
-    "get_provenance": {"swarm_hash": DATA_HASH},
-    "get_provenance_chain": {"swarm_hash": DATA_HASH},
+    "anchor_hash": {"data_hash": DATA_HASH, "storage_ref": SWARM_REF},
+    "verify_hash": {"data_hash": DATA_HASH},
+    "get_provenance": {"data_hash": DATA_HASH},
+    "get_provenance_chain": {"data_hash": DATA_HASH},
     "record_transform": {"original_hash": DATA_HASH, "new_hash": DATA_HASH},
     "record_merge_transform": {"source_hashes": DATA_HASH, "new_hash": DATA_HASH},
     "set_storage_ref": {"data_hash": DATA_HASH, "storage_ref": SWARM_REF},
@@ -147,11 +147,18 @@ class TestHashTerms:
 
     @pytest.mark.parametrize(
         "tool",
-        [t for t, ps in HASH_PARAMETERS.items() if "swarm_hash" in ps],
+        [t for t, ps in HASH_PARAMETERS.items() if "data_hash" in ps],
     )
-    def test_swarm_hash_says_it_is_the_data_hash(self, tools, tool):
-        desc = tools[tool].inputSchema["properties"]["swarm_hash"]["description"]
+    def test_data_hash_says_it_is_the_data_hash(self, tools, tool):
+        desc = tools[tool].inputSchema["properties"]["data_hash"]["description"]
         assert "data hash" in desc and "SHA-256" in desc
+
+    @pytest.mark.parametrize(
+        "tool", ["anchor_hash", "verify_hash", "get_provenance", "get_provenance_chain"]
+    )
+    def test_swarm_hash_is_the_deprecated_name_of_data_hash(self, tools, tool):
+        desc = tools[tool].inputSchema["properties"]["swarm_hash"]["description"]
+        assert desc.startswith("Deprecated: old name of data_hash")
 
     @pytest.mark.parametrize(
         "tool", ["verify_hash", "get_provenance", "get_provenance_chain"]

@@ -98,10 +98,10 @@ A `quote_id` works once, for 10 minutes, only for the same tool and arguments, a
 
 The tools use two different 64-character hex values. Do not mix them up.
 
-- **Data hash**: the SHA-256 of the data. It is the key of an on-chain record. `anchor_hash` registers it (the parameter is named `swarm_hash`, but it takes the data hash), and `verify_hash`, `get_provenance`, `get_provenance_chain`, `record_transform`, `record_merge_transform` and `set_storage_ref` (`data_hash`) take it.
+- **Data hash**: the SHA-256 of the data. It is the key of an on-chain record. `anchor_hash` registers it as `data_hash`, and `verify_hash`, `get_provenance` and `get_provenance_chain` (`data_hash`), `record_transform`, `record_merge_transform` and `set_storage_ref` (`data_hash`) take it. `swarm_hash` is the deprecated old name of `data_hash` in the first four tools: it still works, but pass `data_hash`.
 - **Swarm reference**: the Swarm address that `upload_data` returns (128 characters when encrypted). `download_data` takes it, and so do `storage_ref` in `anchor_hash` and `set_storage_ref`, and `lookup_by_storage_ref`. A `storage_ref` must be 64 characters.
 
-Worked example: `upload_data` returns a Swarm reference. For an unsigned upload, the data hash is the SHA-256 of the bytes you uploaded (the UTF-8 bytes of `data`). `upload_data` does not return it: compute it, or call `download_data` on the Swarm reference and use its `SHA-256 of the original bytes` line, which is the SHA-256 of the stored bytes; for an unsigned upload those are the bytes you uploaded. Then call `anchor_hash(swarm_hash=<data hash>, storage_ref=<Swarm reference>)`. The SDK and the dataprovenance app anchor the same way: the SHA-256 of the user's original data, never of a wrapper or a signed document.
+Worked example: `upload_data` returns a Swarm reference. For an unsigned upload, the data hash is the SHA-256 of the bytes you uploaded (the UTF-8 bytes of `data`). `upload_data` does not return it: compute it, or call `download_data` on the Swarm reference and use its `SHA-256 of the original bytes` line, which is the SHA-256 of the stored bytes; for an unsigned upload those are the bytes you uploaded. Then call `anchor_hash(data_hash=<data hash>, storage_ref=<Swarm reference>)`. The SDK and the dataprovenance app anchor the same way: the SHA-256 of the user's original data, never of a wrapper or a signed document.
 
 A notary-signed upload is different. The gateway stores a signed document (your document plus a `signatures` entry), so the `download_data` line is the hash of that stored document, not the data hash. The data hash of a notary-signed upload is the SHA-256 of the `data` field as canonical JSON: Python `json.dumps(data, sort_keys=True, separators=(',', ':'))`, encoded as UTF-8. This is the value the notary signs (its signature entry records it as `data_hash`) and the value the SDK records as `content_hash` for raw documents. This server does not compute it or check the signature entry: compute it yourself, or use the SDK or CLI. The same holds for a document uploaded by the SDK or CLI: its data hash is the document's `content_hash`, not the `download_data` line. A record that an older workflow or the Swarm Provenance CLI's `chain anchor` anchored with a Swarm reference as its key can be checked by passing that Swarm reference to `verify_hash`, `get_provenance` or `get_provenance_chain`.
 
@@ -121,7 +121,7 @@ Register data on Swarm with an on-chain ownership record that these tools cannot
 7. take the data hash         → for an unsigned upload, the SHA-256 of the uploaded bytes
                                 (notary-signed: see Two hashes)
 8. anchor_hash(               → register the data hash on-chain with the
-     swarm_hash=<data hash>,    Swarm reference linked (quote flow)
+     data_hash=<data hash>,     Swarm reference linked (quote flow)
      storage_ref=<Swarm reference>)
 9. verify_hash(<data hash>)   → confirm registration succeeded
 ```
@@ -180,7 +180,7 @@ Combine multiple datasets into one with verifiable provenance linking all source
 
 Register data on Swarm and link both the data hash and the Swarm reference on-chain for bidirectional lookup. This is Workflow A with the reverse lookup checked.
 
-The two values are different hashes (see [Two hashes](#two-hashes)). `swarm_hash` is the data hash you anchor: the SHA-256 of the data. The SDK anchors such a data hash; the CLI's `chain anchor` takes a Swarm reference as its key and accepts `--storage-ref` for a linked reference. `upload_data` does not return the data hash. `storage_ref` is the Swarm reference that `upload_data` returns. It must differ from `swarm_hash`: `anchor_hash` refuses a `storage_ref` equal to `swarm_hash`, and so does the contract.
+The two values are different hashes (see [Two hashes](#two-hashes)). `data_hash` is the data hash you anchor: the SHA-256 of the data. The SDK anchors such a data hash; the CLI's `chain anchor` takes a Swarm reference as its key and accepts `--storage-ref` for a linked reference. `upload_data` does not return the data hash. `storage_ref` is the Swarm reference that `upload_data` returns. It must differ from `data_hash`: `anchor_hash` refuses a `storage_ref` equal to `data_hash`, and so does the contract.
 
 ```
 1. health_check              → verify gateway + chain connectivity
@@ -191,7 +191,7 @@ The two values are different hashes (see [Two hashes](#two-hashes)). `swarm_hash
 5. check_stamp_health         → poll until can_upload: true
 6. upload_data                → store data, receive the Swarm reference
 7. anchor_hash(               → register the data hash on-chain with the
-     swarm_hash=<data hash>,    Swarm reference linked
+     data_hash=<data hash>,     Swarm reference linked
      storage_ref=<Swarm reference>)   (quote flow)
 8. lookup_by_storage_ref      → verify reverse lookup works
 ```
@@ -343,7 +343,7 @@ If the output starts with `INCOMPLETE`, the lineage is partial. Do not treat it 
 
 | Term | Definition |
 |------|-----------|
-| **Data hash** | The SHA-256 of the data, 64 hex characters. The key of an on-chain record: `swarm_hash` in `anchor_hash`, `verify_hash`, `get_provenance` and `get_provenance_chain`, the hashes in `record_transform` and `record_merge_transform`, and `data_hash` in `set_storage_ref` |
+| **Data hash** | The SHA-256 of the data, 64 hex characters. The key of an on-chain record: `data_hash` in `anchor_hash`, `verify_hash`, `get_provenance`, `get_provenance_chain` and `set_storage_ref` (`swarm_hash` is its deprecated old name in the first four), and the hashes in `record_transform` and `record_merge_transform` |
 | **Swarm reference** | The Swarm content address that `upload_data` returns, 64 hex characters (128 when encrypted). Taken by `download_data`, `storage_ref` and `lookup_by_storage_ref` |
 | **Stamp** | Prepaid storage ticket (BZZ) — configured by duration (hours) and size (small/medium/large) |
 | **Anchor** | Registering a data hash on the blockchain via `anchor_hash` |

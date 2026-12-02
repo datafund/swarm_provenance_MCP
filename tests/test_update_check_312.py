@@ -330,3 +330,82 @@ class TestNetworkGuard:
 
         assert "127.0.0.1" not in conftest.public_network_hosts()
         assert "pypi.org" in conftest.public_network_hosts()
+
+
+class TestDeadline:
+    """The whole check, DNS and the full body included, ends at DEADLINE."""
+
+    def test_default_deadline(self):
+        assert update_check.DEADLINE == 3.0
+
+    def test_slow_resolver_stops_at_the_deadline(self, monkeypatch):
+        import threading
+        import time
+
+        release = threading.Event()
+
+        def slow_get(url, **kwargs):
+            # Stands in for a DNS lookup that hangs inside requests.get,
+            # which no requests timeout bounds.
+            release.wait(10)
+            raise requests.exceptions.ConnectionError("resolver gave up")
+
+        monkeypatch.setattr(update_check, "DEADLINE", 0.3)
+        monkeypatch.setattr(update_check.requests, "get", slow_get)
+        try:
+            start = time.monotonic()
+            assert update_check.update_notice("0.3.0") == ""
+            assert time.monotonic() - start < 1.5
+            # Counted as a failure: cached, so the next call does not wait.
+            expires, cached = update_check._cache
+            assert cached is None
+            start = time.monotonic()
+            assert update_check.update_notice("0.3.0") == ""
+            assert time.monotonic() - start < 0.1
+        finally:
+            release.set()
+
+    def test_slow_body_stops_at_the_deadline(self, monkeypatch):
+        import time
+
+        class _SlowBody:
+            status_code = 200
+
+            def iter_content(self, size):
+                yield b'{"info": {"version": "9.0.0"}'
+                for _ in range(100):
+                    time.sleep(0.05)
+                    yield b" "
+                yield b"}"
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr(update_check, "DEADLINE", 0.3)
+        monkeypatch.setattr(
+            update_check.requests, "get", lambda url, **kw: _SlowBody()
+        )
+        start = time.monotonic()
+        assert update_check.fetch_latest_version() is None
+        assert time.monotonic() - start < 1.0
+
+    async def test_health_check_does_not_wait_past_the_deadline(self, monkeypatch):
+        import threading
+        import time
+
+        baseline = await _health(monkeypatch, False, _never)
+        update_check._cache = None
+        release = threading.Event()
+
+        def hanging():
+            release.wait(10)
+            return "9.0.0"
+
+        monkeypatch.setattr(update_check, "DEADLINE", 0.3)
+        try:
+            start = time.monotonic()
+            text = await _health(monkeypatch, True, hanging)
+            assert time.monotonic() - start < 2
+            assert text == baseline
+        finally:
+            release.set()

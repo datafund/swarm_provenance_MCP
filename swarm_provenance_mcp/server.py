@@ -34,6 +34,7 @@ from mcp.types import (
 from requests.exceptions import RequestException
 
 from . import bmt
+from . import __version__, update_check
 from .config import WALLET_KEY_HINT, is_plain_http_remote, settings
 from .gateway_client import (
     MAX_X402_VERSION,
@@ -133,6 +134,48 @@ gateway_client = SwarmGatewayClient()
 
 # Chain client (initialized when chain_enabled=true and dependencies available)
 chain_client = None
+
+# Chain tools that only read and need no wallet. Listed by default
+# (CHAIN_ENABLED unset); CHAIN_ENABLED=false turns them off.
+READ_CHAIN_TOOLS = (
+    "chain_health",
+    "verify_hash",
+    "get_provenance",
+    "get_provenance_chain",
+    "lookup_by_storage_ref",
+)
+
+# Error text of chain_balance and the write tools when CHAIN_ENABLED is unset.
+CHAIN_WRITES_OFF_TEXT = (
+    "Chain write tools are off: CHAIN_ENABLED is not set, so only the "
+    "read-only chain tools (verify_hash, get_provenance, get_provenance_chain, "
+    "lookup_by_storage_ref, chain_health) are on. chain_balance and the write "
+    "tools need CHAIN_ENABLED=true and PROVENANCE_WALLET_KEY; set both, then "
+    "restart the server."
+)
+
+
+def _chain_mode() -> str:
+    """'read' when CHAIN_ENABLED is unset (read-only chain tools), 'full'
+    when it is true, 'off' when it is false."""
+    if settings.chain_enabled is None:
+        return "read"
+    return "full" if settings.chain_enabled else "off"
+
+
+def _chain_dependencies_installed() -> bool:
+    """Whether web3 and eth-account are installed, without building a chain
+    client: a default start-up makes no RPC call."""
+    import importlib.util
+
+    try:
+        return all(
+            importlib.util.find_spec(name) is not None
+            for name in ("web3", "eth_account")
+        )
+    except (ImportError, ValueError):
+        return False
+
 CHAIN_AVAILABLE = False
 # Why writes are disabled although a wallet is configured (e.g. no contract
 # code at the configured address). Reported by the write tools.
@@ -320,7 +363,11 @@ async def _recheck_write_contract() -> None:
     _unverified_write_client = None
 
 
-if settings.chain_enabled:
+if _chain_mode() == "read":
+    # No wallet client and no network at start-up: the read-only client is
+    # built on the first read call (_chain_reader).
+    CHAIN_AVAILABLE = _chain_dependencies_installed()
+elif _chain_mode() == "full":
     try:
         from .chain import CHAIN_AVAILABLE as _chain_avail, ChainClient
 
@@ -517,9 +564,14 @@ ERRORS:
 - "Not usable" / "NOT_FOUND": stamp not yet propagated — poll check_stamp_health every 15s (up to 2 min)
 - Size exceeded: data > 4KB, reduce payload before upload
 
-CHAIN ANCHORING (optional):
-When chain_enabled=true, on-chain provenance tools become available (blockchain dependencies are included in the default install).
-These register data hashes in the DataProvenance smart contract __CHAIN_NETWORK__, creating an immutable on-chain record.
+CHAIN ANCHORING:
+The read-only chain tools (chain_health, verify_hash, get_provenance,
+get_provenance_chain, lookup_by_storage_ref) are on by default: they need no wallet
+and no gas. CHAIN_ENABLED=false turns them off. chain_balance and the write tools
+(anchor_hash, record_transform, record_merge_transform, set_storage_ref) need
+CHAIN_ENABLED=true and PROVENANCE_WALLET_KEY.
+The write tools register data hashes in the DataProvenance smart contract
+__CHAIN_NETWORK__, creating an immutable on-chain record.
 - chain_health — test RPC connectivity (no wallet needed)
 - chain_balance — check wallet ETH balance with funding guidance when low
 - anchor_hash — register a data hash on-chain, optionally with a storage_ref (the Swarm reference) for bidirectional lookup (costs gas, requires funded wallet)
@@ -874,7 +926,17 @@ def _suggest_tool_name(name: str) -> str:
 
 
 def _format_hints(next_tool: str, related: List[str]) -> str:
-    """Format _next and _related hints for appending to tool responses."""
+    """Format _next and _related hints for appending to tool responses.
+
+    With CHAIN_ENABLED unset, chain_balance and the write tools are not
+    listed: hints never name them, and a _next that would is health_check,
+    which says how to turn them on.
+    """
+    if _chain_mode() == "read":
+        hidden = set(SPENDING_CHAIN_TOOLS) | {"chain_balance"}
+        if next_tool in hidden:
+            next_tool = "health_check"
+        related = [r for r in related if r not in hidden and r != next_tool]
     lines = f"\n\n_next: {next_tool}"
     if related:
         lines += f"\n_related: {', '.join(related)}"
@@ -901,6 +963,8 @@ def _writes_disabled_recommendation() -> str:
 
 def _no_write_client_text(no_wallet_text: str) -> str:
     """Error text for a write tool without a usable wallet client."""
+    if _chain_mode() == "read":
+        return CHAIN_WRITES_OFF_TEXT
     if _chain_init_error:
         return _writes_disabled_text()
     return no_wallet_text
@@ -2413,9 +2477,11 @@ def create_server() -> Server:
             ),
         ]
 
-        # Conditionally add chain tools when chain is enabled
-        if CHAIN_AVAILABLE and settings.chain_enabled:
-            tools.extend(
+        # Chain tools: all with CHAIN_ENABLED=true, the read-only ones when
+        # it is unset, none when it is false.
+        mode = _chain_mode()
+        if CHAIN_AVAILABLE and mode != "off":
+            chain_tools = (
                 [
                     Tool(
                         name="chain_balance",
@@ -2679,6 +2745,9 @@ def create_server() -> Server:
                     ),
                 ]
             )
+            if mode == "read":
+                chain_tools = [t for t in chain_tools if t.name in READ_CHAIN_TOOLS]
+            tools.extend(chain_tools)
 
         for tool in tools:
             tool.annotations = TOOL_ANNOTATIONS[tool.name]
@@ -4259,6 +4328,53 @@ _NETWORK_DEGRADED_TEXT = (
 )
 
 
+def _chain_id_text(reader_or_error) -> str:
+    """Chain ID lines of the read-only client, or the error that kept it from
+    being built, with the configured id."""
+    if not isinstance(reader_or_error, Exception):
+        return _chain_id_lines(reader_or_error._provider)
+    text = f"\n   Chain error: {_exc_text(reader_or_error)}"
+    configured = _effective_chain_id(settings.chain_name)
+    if configured is not None:
+        text += (
+            f"\n   Chain ID: {configured} (configured, not verified against the RPC)"
+        )
+    return text
+
+
+async def _read_mode_chain_text(recommendations: List[str]) -> str:
+    """health_check chain section when CHAIN_ENABLED is unset: the read-only
+    tools are on, the write tools are off."""
+    if not CHAIN_AVAILABLE:
+        recommendations.append(
+            "Reinstall with: pip install -e . (web3/eth-account should be included)"
+        )
+        return (
+            "\n\n⛓️  Chain: read-only tools on by default, but dependencies "
+            "not available"
+        )
+    text = f"\n\n⛓️  Chain: {settings.chain_name} (read-only by default)"
+    try:
+        reader = await asyncio.to_thread(_chain_reader)
+    except Exception as chain_err:
+        reader = chain_err
+    text += _chain_id_text(reader)
+    text += (
+        "\n   Read-only tools on: verify_hash, get_provenance, "
+        "get_provenance_chain, lookup_by_storage_ref, chain_health."
+        "\n   Write tools (anchor_hash, record_transform, record_merge_transform, "
+        "set_storage_ref) and chain_balance are off: they need "
+        "CHAIN_ENABLED=true and PROVENANCE_WALLET_KEY. CHAIN_ENABLED=false turns "
+        "the chain tools off."
+    )
+    if settings.provenance_wallet_key:
+        text += (
+            "\n   PROVENANCE_WALLET_KEY is set but not used: set CHAIN_ENABLED=true "
+            "to turn on the write tools."
+        )
+    return text
+
+
 async def handle_health_check(arguments: Dict[str, Any]) -> CallToolResult:
     """Handle health check requests with adaptive status.
 
@@ -4455,7 +4571,9 @@ async def handle_health_check(arguments: Dict[str, Any]) -> CallToolResult:
         # Chain anchoring status. Built before the summary so that its
         # recommendations reach the _recommendations list (#212).
         chain_text = ""
-        if settings.chain_enabled:
+        if _chain_mode() == "read":
+            chain_text = await _read_mode_chain_text(recommendations)
+        elif _chain_mode() == "full":
             await _recheck_write_contract()
             if CHAIN_AVAILABLE and chain_client:
                 try:
@@ -4509,15 +4627,9 @@ async def handle_health_check(arguments: Dict[str, Any]) -> CallToolResult:
                 )
                 try:
                     reader = await asyncio.to_thread(_chain_reader)
-                    chain_text += _chain_id_lines(reader._provider)
                 except Exception as chain_err:
-                    chain_text += f"\n   Chain error: {_exc_text(chain_err)}"
-                    configured = _effective_chain_id(settings.chain_name)
-                    if configured is not None:
-                        chain_text += (
-                            f"\n   Chain ID: {configured} "
-                            "(configured, not verified against the RPC)"
-                        )
+                    reader = chain_err
+                chain_text += _chain_id_text(reader)
             else:
                 chain_text += "\n\n⛓️  Chain: enabled but dependencies not available"
                 recommendations.append(
@@ -4533,6 +4645,11 @@ async def handle_health_check(arguments: Dict[str, Any]) -> CallToolResult:
                 response_text += f"\n  - {rec}"
 
         response_text += chain_text
+
+        if settings.update_check:
+            response_text += await asyncio.to_thread(
+                update_check.update_notice, __version__
+            )
 
         # Gateway status
         response_text += f"\n_gateway: {gateway_url} ({'connected' if gateway_ok else 'unreachable'})"
@@ -6646,7 +6763,18 @@ async def main():
             logger.info(
                 "Gateway URL: %s", url_without_userinfo(settings.swarm_gateway_url)
             )
-            if settings.chain_enabled:
+            if _chain_mode() == "read" and CHAIN_AVAILABLE:
+                logger.info(
+                    "Chain: %s (read-only tools on by default; write tools need "
+                    "CHAIN_ENABLED=true and PROVENANCE_WALLET_KEY)",
+                    settings.chain_name,
+                )
+                if settings.provenance_wallet_key:
+                    logger.info(
+                        "PROVENANCE_WALLET_KEY is set but not used: set "
+                        "CHAIN_ENABLED=true to turn on the write tools"
+                    )
+            elif _chain_mode() == "full":
                 if chain_client:
                     logger.info("Chain: %s (wallet connected)", chain_client.chain)
                 elif CHAIN_AVAILABLE and _chain_init_error:

@@ -27,11 +27,11 @@ Not every setup has all features. What you can do depends on your configuration:
 
 | Mode | Requirements | Available Tools |
 |------|-------------|-----------------|
-| **Storage Only** | Gateway URL | `purchase_stamp`, `upload_data`, `download_data`, `check_stamp_health`, `get_stamp_status`, `list_stamps`, `extend_stamp`, `health_check`, `get_wallet_info`, `get_notary_info` |
-| **Read-Only Chain** | + `CHAIN_ENABLED=true` | All storage tools + `chain_health`, `verify_hash`, `get_provenance`, `get_provenance_chain`, `lookup_by_storage_ref` |
-| **Full Provenance** | + `PROVENANCE_WALLET_KEY` (funded) | All tools including `anchor_hash`, `record_transform`, `record_merge_transform`, `set_storage_ref`, `chain_balance` |
+| **Storage Only** | Gateway URL + `CHAIN_ENABLED=false` | `purchase_stamp`, `upload_data`, `download_data`, `check_stamp_health`, `get_stamp_status`, `list_stamps`, `extend_stamp`, `health_check`, `get_wallet_info`, `get_notary_info` |
+| **Read-Only Chain** (default) | Gateway URL, `CHAIN_ENABLED` unset | All storage tools + `chain_health`, `verify_hash`, `get_provenance`, `get_provenance_chain`, `lookup_by_storage_ref` |
+| **Full Provenance** | + `CHAIN_ENABLED=true` and `PROVENANCE_WALLET_KEY` (funded) | All tools including `anchor_hash`, `record_transform`, `record_merge_transform`, `set_storage_ref`, `chain_balance` |
 
-Check your mode: run `health_check` — it reports both gateway and chain status.
+Check your mode: run `health_check` — it reports both gateway and chain status. With `CHAIN_ENABLED` unset it says that the write tools need `CHAIN_ENABLED=true` and `PROVENANCE_WALLET_KEY`; a wallet key alone does not turn them on. When a newer release is on PyPI, `health_check` adds an `_update:` line with `uvx swarm-provenance-mcp@latest` (`UPDATE_CHECK=false` turns the check off).
 
 > **Note:** The DataProvenance contract has four deployments on Base Sepolia, named v1 to v4 in deployment order: v1 `0x9a3c6F47B69211F05891CCb7aD33596290b9fE64`, v2 `0xD4a724CD7f5C4458cD2d884C2af6f011aC3Af80a`, v3 `0xb309dDe00819668ac74075813108659d4332D2cC` and v4 `0x3945aDfd5Df9ab2F5cB4Ca0eb3D4384CC3650322`. The `base-sepolia` default is v4. Use contract v3 or v4 with this server. `set_storage_ref` needs contract v4. On contract v1 and v2, the tools that read a record do not work: `anchor_hash`, `verify_hash`, `get_provenance`, `get_provenance_chain`, `set_storage_ref` and `lookup_by_storage_ref` ([#296](https://github.com/datafund/swarm_provenance_MCP/issues/296)).
 

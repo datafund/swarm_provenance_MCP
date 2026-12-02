@@ -77,7 +77,7 @@
   },
   {
     "name": "chain_health",
-    "description": "Test blockchain RPC connectivity for on-chain provenance. Requires CHAIN_ENABLED=true.",
+    "description": "Test blockchain RPC connectivity for on-chain provenance. Listed by default; CHAIN_ENABLED=false turns it off.",
     "parameters": {}
   },
   {
@@ -94,7 +94,7 @@
   },
   {
     "name": "verify_hash",
-    "description": "Check whether a data hash is registered on the blockchain (read-only). Requires CHAIN_ENABLED=true.",
+    "description": "Check whether a data hash is registered on the blockchain (read-only). Listed by default; CHAIN_ENABLED=false turns it off.",
     "parameters": {
       "swarm_hash": "string (required) — 64-char hex data hash (SHA-256 of the data)",
       "expected_owner": "string (optional) — Ethereum address the record must belong to"
@@ -102,7 +102,7 @@
   },
   {
     "name": "get_provenance",
-    "description": "Retrieve the full on-chain provenance record for a data hash (read-only). Requires CHAIN_ENABLED=true.",
+    "description": "Retrieve the full on-chain provenance record for a data hash (read-only). Listed by default; CHAIN_ENABLED=false turns it off.",
     "parameters": {
       "swarm_hash": "string (required) — 64-char hex data hash (SHA-256 of the data)"
     }
@@ -133,7 +133,7 @@
   },
   {
     "name": "get_provenance_chain",
-    "description": "Follow the transformation lineage of a data hash in both directions (read-only). Requires CHAIN_ENABLED=true.",
+    "description": "Follow the transformation lineage of a data hash in both directions (read-only). Listed by default; CHAIN_ENABLED=false turns it off.",
     "parameters": {
       "swarm_hash": "string (required) — 64-char hex data hash (SHA-256 of the data)",
       "max_depth": "integer (optional) — maximum depth to traverse, default 10"
@@ -151,7 +151,7 @@
   },
   {
     "name": "lookup_by_storage_ref",
-    "description": "Find the on-chain provenance record by its Swarm storage reference (read-only). Requires CHAIN_ENABLED=true.",
+    "description": "Find the on-chain provenance record by its Swarm storage reference (read-only). Listed by default; CHAIN_ENABLED=false turns it off.",
     "parameters": {
       "storage_ref": "string (required) — 64-char hex Swarm reference"
     }

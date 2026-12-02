@@ -31,6 +31,7 @@ DOCUMENTED_VARS = {
     "MCP_SERVER_NAME": ("mcp_server_name", "custom-name", None),
     "MCP_SERVER_VERSION": ("mcp_server_version", "9.9.9", None),
     "CHAIN_ENABLED": ("chain_enabled", "true", True),
+    "UPDATE_CHECK": ("update_check", "false", False),
     "CHAIN_NAME": ("chain_name", "base", None),
     "PROVENANCE_WALLET_KEY": ("provenance_wallet_key", "0x" + "ab" * 32, None),
     "CHAIN_RPC_URL": ("chain_rpc_url", "https://rpc.example", None),
@@ -81,7 +82,8 @@ class TestEnvFileLocation:
         )
         s = load_settings()
         assert s.swarm_gateway_url == "https://provenance-gateway.datafund.io"
-        assert s.chain_enabled is False
+        # None is the default (read-only chain tools), not the file's "true".
+        assert s.chain_enabled is None
         assert s.provenance_wallet_key is None
 
     def test_plain_settings_reads_no_env_file(self, clean_env):
@@ -291,7 +293,7 @@ class TestModuleLevelSettings:
         assert result.returncode == 0, result.stderr
         assert result.stdout.split() == [
             "https://provenance-gateway.datafund.io",
-            "False",
+            "None",  # CHAIN_ENABLED default (unset), not the file's "true"
             "None",
             "None",
         ]

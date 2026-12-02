@@ -8,8 +8,9 @@ from unittest.mock import patch
 class TestChainConfig:
     """Tests for chain-related settings fields."""
 
-    def test_chain_enabled_defaults_false(self):
-        """Tests that chain_enabled defaults to False."""
+    def test_chain_enabled_defaults_unset(self):
+        """chain_enabled defaults to None (unset): since #312 that lists the
+        read-only chain tools; false turns them off."""
         with patch.dict(os.environ, {}, clear=True):
             from swarm_provenance_mcp.config import Settings
 
@@ -17,7 +18,7 @@ class TestChainConfig:
                 _env_file=None,
                 swarm_gateway_url="https://example.com",
             )
-            assert s.chain_enabled is False
+            assert s.chain_enabled is None
 
     def test_chain_enabled_from_env(self):
         """Tests that CHAIN_ENABLED env var is loaded."""

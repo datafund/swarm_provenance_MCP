@@ -45,10 +45,11 @@ This MCP server is specifically designed for provenance data use cases, leveragi
 - **Data Upload**: Upload data to Swarm network with stamp validation
 - **Data Download**: Download data from Swarm network by reference
 - **Provenance Storage**: Store data with provenance metadata as immutable records whose on-chain registration you can check with `verify_hash`
+- **On-Chain Verification** (on by default): Check whether a data hash is registered and read its provenance record and lineage with `verify_hash`, `get_provenance`, `get_provenance_chain` and `lookup_by_storage_ref`. They need no wallet and no gas. `CHAIN_ENABLED=false` turns them off
 - **Health Monitoring**: Check gateway and Swarm network connectivity
-- **Chain Diagnostics** (optional): Check on-chain wallet balance and RPC connectivity for provenance anchoring
-- **On-Chain Anchoring** (optional): Register data hashes (the SHA-256 of the data) on-chain for immutable provenance records, linked to their Swarm reference
-- **Transformation Lineage** (optional): Record data transformations with [`record_transform`](#record_transform-optional--requires-chain_enabledtrue-and-provenance_wallet_key) and follow the lineage of a hash with [`get_provenance_chain`](#get_provenance_chain-optional--requires-chain_enabledtrue). For step-by-step workflows, see [Record a Transformation](swarm_provenance_mcp/SKILLS.md#b-record-a-transformation), [Multi-Step Pipeline](swarm_provenance_mcp/SKILLS.md#c-multi-step-pipeline) and [Transformation Chain](swarm_provenance_mcp/SKILLS.md#transformation-chain) in SKILLS.md
+- **Chain Diagnostics**: Check RPC connectivity with `chain_health` (on by default) and the wallet balance with `chain_balance` (needs `CHAIN_ENABLED=true` and `PROVENANCE_WALLET_KEY`)
+- **On-Chain Anchoring** (optional, needs `CHAIN_ENABLED=true` and `PROVENANCE_WALLET_KEY`): Register data hashes (the SHA-256 of the data) on-chain for immutable provenance records, linked to their Swarm reference
+- **Transformation Lineage** (optional): Record data transformations with [`record_transform`](#record_transform-optional--requires-chain_enabledtrue-and-provenance_wallet_key) and follow the lineage of a hash with [`get_provenance_chain`](#get_provenance_chain-on-by-default-chain_enabledfalse-turns-it-off). For step-by-step workflows, see [Record a Transformation](swarm_provenance_mcp/SKILLS.md#b-record-a-transformation), [Multi-Step Pipeline](swarm_provenance_mcp/SKILLS.md#c-multi-step-pipeline) and [Transformation Chain](swarm_provenance_mcp/SKILLS.md#transformation-chain) in SKILLS.md
 - **Merge Transformations** (optional): Record N-to-1 merge transformations combining multiple source hashes into one with [`record_merge_transform`](#record_merge_transform-optional--requires-chain_enabledtrue-and-provenance_wallet_key). For the workflow, see [Merge Multiple Sources](swarm_provenance_mcp/SKILLS.md#d-merge-multiple-sources) in SKILLS.md
 
 ## Installation
@@ -64,8 +65,8 @@ This MCP server is specifically designed for provenance data use cases, leveragi
 The server needs outbound HTTPS. In a sandbox with an egress allowlist, allow these hosts, or the tool calls fail with connection errors:
 
 - The gateway: `provenance-gateway.datafund.io` by default, or the host in `SWARM_GATEWAY_URL`.
-- With `CHAIN_ENABLED=true` on `base-sepolia` (the default): the RPC `sepolia.base.org`, and the fallbacks the server tries after it, in order: `base-sepolia-rpc.publicnode.com`, `base-sepolia.drpc.org` and `base-sepolia.gateway.tenderly.co`. With `CHAIN_NAME=base`: `mainnet.base.org`, `base-rpc.publicnode.com` and `base.drpc.org`. `CHAIN_RPC_URL` and `CHAIN_RPC_URLS` replace these hosts.
-- `uvx` also needs PyPI the first time it runs the package.
+- The chain RPC, when a chain tool or `health_check` runs (the read-only chain tools are on by default; `CHAIN_ENABLED=false` turns them off). On `base-sepolia` (the default): the RPC `sepolia.base.org`, and the fallbacks the server tries after it, in order: `base-sepolia-rpc.publicnode.com`, `base-sepolia.drpc.org` and `base-sepolia.gateway.tenderly.co`. With `CHAIN_NAME=base`: `mainnet.base.org`, `base-rpc.publicnode.com` and `base.drpc.org`. `CHAIN_RPC_URL` and `CHAIN_RPC_URLS` replace these hosts.
+- `pypi.org`: `health_check` asks it whether a newer release exists (2-second timeouts, the answer is kept for a day). `UPDATE_CHECK=false` turns this off. `uvx` also needs PyPI the first time it runs the package.
 
 ### From PyPI
 
@@ -193,7 +194,7 @@ ignored, the server logs a warning at start-up.
 
 #### Chain Anchoring (Optional)
 
-- `CHAIN_ENABLED`: Enable on-chain provenance anchoring (default: `false`)
+- `CHAIN_ENABLED`: Which chain tools are listed. Unset (the default): the read-only tools `chain_health`, `verify_hash`, `get_provenance`, `get_provenance_chain` and `lookup_by_storage_ref`, which need no wallet. `true`: also `chain_balance` and the write tools `anchor_hash`, `record_transform`, `record_merge_transform` and `set_storage_ref`, which need `PROVENANCE_WALLET_KEY`. `false`: no chain tools. A wallet key alone never turns on the write tools. An empty value counts as unset
 - `CHAIN_NAME`: Blockchain network — `base-sepolia` (testnet), `base` (mainnet), or `localhost` (local hardhat, chain 31337) (default: `base-sepolia`)
 - `PROVENANCE_WALLET_KEY`: Private key for chain transactions (hex, with or without 0x prefix). A key that is set but invalid is logged as an error at start-up; the server still starts with chain writes disabled, and the write tools, `chain_health` and `health_check` say why. Read-only chain tools keep working. Use each key in one server process at a time. Two server processes that sign with the same key, for example one started by a desktop client and one by a command-line tool, can pick the same nonce, and one of the transactions then fails
 - `CHAIN_RPC_URL`: Custom RPC endpoint (uses chain preset if not set). For `base-sepolia` and `base` the endpoint must report the preset's chain ID, or the server refuses it; see [Safety behavior](#safety-behavior)
@@ -207,8 +208,9 @@ ignored, the server logs a warning at start-up.
 - `CHAIN_MAX_TX_PER_SESSION`: Chain transactions allowed per server session (default: `20` on mainnet, `500` on testnets)
 - `CHAIN_REQUIRE_CONFIRM`: Require a confirmed quote on gas-spending tools. Without `confirm: true` and a matching `quote_id` they send nothing and return a quote of the exact action (arguments, fee cap, remaining budget) with a `quote_id`: an HMAC over the tool and its validated arguments under a per-process key, single use, valid 10 minutes (default: mainnet only — any chain id other than 84532, 11155111, 31337 or 1337 counts as mainnet). See [Safety behavior](#safety-behavior)
 - `MAX_STAMP_DURATION_HOURS`: Maximum `duration_hours` for `purchase_stamp` / `extend_stamp` (default: `8760`)
+- `UPDATE_CHECK`: Let `health_check` ask `pypi.org` whether a newer release exists and, if so, add a line with `uvx swarm-provenance-mcp@latest` (default: `true`). The check uses 2-second timeouts, keeps the answer for a day (an hour after a failure) and never fails `health_check`; when it cannot reach PyPI it says nothing
 
-When chain is enabled, additional tools become available: `chain_balance`, `chain_health`, `anchor_hash`, `verify_hash`, `get_provenance`, `record_transform`, `record_merge_transform`, `get_provenance_chain`, `set_storage_ref`, `lookup_by_storage_ref`. Blockchain dependencies (web3, eth-account) are included in the default install. Read-only tools (`verify_hash`, `get_provenance`, `get_provenance_chain`, `lookup_by_storage_ref`, `chain_health`) work without a wallet key; write tools (`anchor_hash`, `record_transform`, `record_merge_transform`, `set_storage_ref`) and `chain_balance` require `PROVENANCE_WALLET_KEY` with a funded wallet.
+By default the read-only chain tools are listed: `chain_health`, `verify_hash`, `get_provenance`, `get_provenance_chain` and `lookup_by_storage_ref`. They work without a wallet key. With `CHAIN_ENABLED=true`, `chain_balance` and the write tools `anchor_hash`, `record_transform`, `record_merge_transform` and `set_storage_ref` are listed too; they require `PROVENANCE_WALLET_KEY` with a funded wallet. Blockchain dependencies (web3, eth-account) are included in the default install.
 
 #### Contract versions
 
@@ -230,7 +232,7 @@ Use contract v3 or v4 with this server. `set_storage_ref` needs contract v4. On 
 Earlier versions read `.env` from the working directory, so the old setup was
 `cp .env.example .env` in the repository plus `"cwd": "/path/to/swarm_provenance_MCP"`
 in `claude_desktop_config.json`. That file is no longer read: after upgrading, the server
-starts with the defaults (no wallet, `CHAIN_ENABLED=false`) and only logs a warning.
+starts with the defaults (no wallet, `CHAIN_ENABLED` unset, so only the read-only chain tools) and only logs a warning.
 
 - Move the file: `mkdir -p ~/.config/swarm-provenance-mcp && mv .env ~/.config/swarm-provenance-mcp/.env`
   (or under `$XDG_CONFIG_HOME` if you set it),
@@ -462,7 +464,7 @@ Check gateway and Swarm network connectivity status. Returns an adaptive status 
 }
 ```
 
-#### `chain_balance` *(optional — requires `CHAIN_ENABLED=true` and blockchain dependencies)*
+#### `chain_balance` *(optional — requires `CHAIN_ENABLED=true` and `PROVENANCE_WALLET_KEY`)*
 Check the on-chain wallet ETH balance used for provenance anchoring. Returns wallet address, balance, chain info, and actionable funding guidance when balance is low.
 
 **Parameters:** None
@@ -475,7 +477,7 @@ Check the on-chain wallet ETH balance used for provenance anchoring. Returns wal
 }
 ```
 
-#### `chain_health` *(optional — requires `CHAIN_ENABLED=true` and blockchain dependencies)*
+#### `chain_health` *(on by default; `CHAIN_ENABLED=false` turns it off)*
 Test blockchain RPC connectivity for on-chain provenance. Returns connection status, chain name, chain ID, latest block number, and RPC response time. Does not require a wallet key.
 
 **Parameters:** None
@@ -510,7 +512,7 @@ Register a data hash on the blockchain, creating an immutable provenance record 
 }
 ```
 
-#### `verify_hash` *(optional — requires `CHAIN_ENABLED=true`)*
+#### `verify_hash` *(on by default; `CHAIN_ENABLED=false` turns it off)*
 Check whether a data hash (the SHA-256 of the data) is registered on the blockchain. Returns verified status with basic provenance info (owner, timestamp, data type) if found. A record that an older workflow or the Swarm Provenance CLI anchored with a Swarm reference as its key can be checked by passing that Swarm reference. Read-only — no gas or wallet key required.
 
 **Parameters:**
@@ -527,7 +529,7 @@ Check whether a data hash (the SHA-256 of the data) is registered on the blockch
 }
 ```
 
-#### `get_provenance` *(optional — requires `CHAIN_ENABLED=true`)*
+#### `get_provenance` *(on by default; `CHAIN_ENABLED=false` turns it off)*
 Retrieve the full on-chain provenance record for a data hash (the SHA-256 of the data). Returns owner, registration timestamp, data type, status, transformations, and accessors. A record that an older workflow or the Swarm Provenance CLI anchored with a Swarm reference as its key can be checked by passing that Swarm reference. Read-only — no gas or wallet key required.
 
 **Parameters:**
@@ -594,7 +596,7 @@ Record an N-to-1 merge transformation on-chain, combining multiple source hashes
 }
 ```
 
-#### `get_provenance_chain` *(optional — requires `CHAIN_ENABLED=true`)*
+#### `get_provenance_chain` *(on by default; `CHAIN_ENABLED=false` turns it off)*
 Follow the transformation lineage for a data hash (the SHA-256 of the data). The tool reads the links from the contract state. Shows how data evolved — from original to each derived version. Read-only — no gas or wallet key required. For the contract versions it works on, see [Contract versions](#contract-versions).
 
 Each node in the output lists its parent hashes, and each transformation prints as an edge: `Edge: <parent_hash> -> <child_hash>: "<description>"`.
@@ -640,7 +642,7 @@ Attach a Swarm reference to an existing on-chain record, keyed by its data hash.
 }
 ```
 
-#### `lookup_by_storage_ref` *(optional — requires `CHAIN_ENABLED=true`)*
+#### `lookup_by_storage_ref` *(on by default; `CHAIN_ENABLED=false` turns it off)*
 Reverse lookup: find the on-chain provenance record by its Swarm reference (the linked `storage_ref`). Returns the linked data hash and full provenance record if found. Read-only — no gas or wallet key required.
 
 **Parameters:**
@@ -709,7 +711,7 @@ Three more cases never lead to a purchase:
 
 ### Safety behavior
 
-These behaviors apply when `CHAIN_ENABLED=true` unless noted.
+These behaviors apply to the chain tools that are listed: the read-only ones by default, all of them with `CHAIN_ENABLED=true`. The spending rules apply to the write tools, which only `CHAIN_ENABLED=true` lists.
 
 #### Confirmed quotes for spending tools
 
@@ -895,7 +897,7 @@ The rebuild installs all dependencies and can take a few minutes, longer than an
 
 #### With on-chain provenance
 
-To enable blockchain anchoring, add an `"env"` block to the config. You can use this instead of (or alongside) the env file at `~/.config/swarm-provenance-mcp/.env`:
+The read-only chain tools are on without any setting. To enable blockchain anchoring (the write tools), add an `"env"` block to the config. You can use this instead of (or alongside) the env file at `~/.config/swarm-provenance-mcp/.env`:
 
 ```json
 {
@@ -911,7 +913,7 @@ To enable blockchain anchoring, add an `"env"` block to the config. You can use 
 }
 ```
 
-Read-only chain tools (`verify_hash`, `get_provenance`, `get_provenance_chain`, `lookup_by_storage_ref`, `chain_health`) work without `PROVENANCE_WALLET_KEY`. Write tools (`anchor_hash`, `record_transform`, `record_merge_transform`, `set_storage_ref`) and `chain_balance` require a funded wallet — see [Chain Anchoring](#chain-anchoring-optional) for details.
+Read-only chain tools (`verify_hash`, `get_provenance`, `get_provenance_chain`, `lookup_by_storage_ref`, `chain_health`) are on by default and work without `PROVENANCE_WALLET_KEY`. Write tools (`anchor_hash`, `record_transform`, `record_merge_transform`, `set_storage_ref`) and `chain_balance` require a funded wallet — see [Chain Anchoring](#chain-anchoring-optional) for details.
 
 #### Docker-based
 
@@ -932,7 +934,7 @@ Use Docker for a zero-install experience — no Python, venv, or pip required:
 }
 ```
 
-To enable chain anchoring with Docker, add the chain env vars:
+The read-only chain tools are on in the image too. To enable chain anchoring (the write tools) with Docker, add the chain env vars:
 
 ```json
 {

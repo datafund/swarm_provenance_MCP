@@ -71,8 +71,8 @@ pip install -e .
 The server needs outbound HTTPS. If it runs in a sandbox with an egress allowlist, allow these hosts, or calls fail with connection errors:
 
 - The gateway: `provenance-gateway.datafund.io` by default, or the host in `SWARM_GATEWAY_URL`.
-- With `CHAIN_ENABLED=true` on `base-sepolia` (the default): the RPC `sepolia.base.org` and its fallbacks `base-sepolia-rpc.publicnode.com`, `base-sepolia.drpc.org` and `base-sepolia.gateway.tenderly.co`. The server tries them in that order. With `CHAIN_NAME=base`: `mainnet.base.org`, `base-rpc.publicnode.com` and `base.drpc.org`. `CHAIN_RPC_URL` and `CHAIN_RPC_URLS` replace these hosts.
-- `uvx` also needs access to PyPI the first time it runs the package.
+- The chain RPC, when a chain tool or `health_check` runs (the read-only chain tools are on by default; `CHAIN_ENABLED=false` turns them off). On `base-sepolia` (the default): the RPC `sepolia.base.org` and its fallbacks `base-sepolia-rpc.publicnode.com`, `base-sepolia.drpc.org` and `base-sepolia.gateway.tenderly.co`. The server tries them in that order. With `CHAIN_NAME=base`: `mainnet.base.org`, `base-rpc.publicnode.com` and `base.drpc.org`. `CHAIN_RPC_URL` and `CHAIN_RPC_URLS` replace these hosts.
+- `pypi.org`: `health_check` asks it whether a newer release exists (2-second timeouts, the answer is kept for a day). `UPDATE_CHECK=false` turns this off. `uvx` also needs access to PyPI the first time it runs the package.
 
 With Docker (the image is on GitHub Container Registry only, so keep the `ghcr.io/` prefix; `latest` is built from `main`):
 
@@ -99,7 +99,8 @@ The server runs with defaults and an empty file. From a source install, you can 
 | `DEFAULT_STAMP_DURATION_HOURS` | Stamp duration, minimum 24 | `25` |
 | `DEFAULT_STAMP_SIZE` | `small`, `medium` or `large` | `small` |
 | `MAX_STAMP_DURATION_HOURS` | Largest `duration_hours` that `purchase_stamp` and `extend_stamp` accept | `8760` |
-| `CHAIN_ENABLED` | Adds the chain tools | `false` |
+| `CHAIN_ENABLED` | Unset: the read-only chain tools. `true`: also `chain_balance` and the write tools. `false`: no chain tools | unset |
+| `UPDATE_CHECK` | `health_check` asks `pypi.org` for a newer release | `true` |
 | `CHAIN_NAME` | `base-sepolia`, `base` or `localhost` | `base-sepolia` |
 | `PROVENANCE_WALLET_KEY` | Private key for chain writes. Unset means read-only | unset |
 | `CHAIN_MAX_FEE_GWEI` | Fee cap per gas; a write above it is refused | `0.5` mainnet, `10` testnet |
@@ -109,11 +110,7 @@ The server runs with defaults and an empty file. From a source install, you can 
 
 "Mainnet" means any chain ID other than 84532, 11155111, 31337 or 1337. The README lists the other variables (RPC URLs, contract, gas limit) under [Configuration](../../README.md#configuration).
 
-For read-only verification, set `CHAIN_ENABLED=true` in that file (the default is `false`):
-
-```bash
-CHAIN_ENABLED=true
-```
+Read-only verification needs no setting: with `CHAIN_ENABLED` unset, the server lists `verify_hash`, `get_provenance`, `get_provenance_chain`, `lookup_by_storage_ref` and `chain_health`. v0.3.0 and earlier list them only with `CHAIN_ENABLED=true`; if `health_check` reports a newer release, update first. A wallet key alone does not turn on the write tools.
 
 To allow chain writes, add the wallet key and the caps to the same file, never to the client configuration or a command line:
 
@@ -174,11 +171,11 @@ With Docker. The container does not see the env file on the host, so pass it wit
 }
 ```
 
-Restart the client, then call `health_check`. It reports the gateway, the Swarm network, `ready` (whether a usable stamp exists) and, with `CHAIN_ENABLED=true`, the chain status. Follow its `_next` hint, with one exception: if `_next` is `purchase_stamp`, do not buy yet. Do step 1 first, and buy a stamp only as step 2 describes, after the user approves.
+Restart the client, then call `health_check`. It reports the gateway, the Swarm network, `ready` (whether a usable stamp exists) and the chain status, unless `CHAIN_ENABLED=false`. With `CHAIN_ENABLED` unset it says that the write tools need `CHAIN_ENABLED=true` and `PROVENANCE_WALLET_KEY`. When a newer release is on PyPI, it adds an `_update:` line with `uvx swarm-provenance-mcp@latest`; tell the user. Follow its `_next` hint, with one exception: if `_next` is `purchase_stamp`, do not buy yet. Do step 1 first, and buy a stamp only as step 2 describes, after the user approves.
 
 ## Step 1: verify a receipt
 
-A receipt is a Swarm reference whose content is stored on Swarm and whose hash is registered on-chain with that reference as its storage reference. Verifying it needs no wallet and no payment. `download_data` works with the default settings; the chain tools need `CHAIN_ENABLED=true`.
+A receipt is a Swarm reference whose content is stored on Swarm and whose hash is registered on-chain with that reference as its storage reference. Verifying it needs no wallet and no payment. `download_data`, `lookup_by_storage_ref` and `verify_hash` work with the default settings (on v0.3.0 and earlier the chain tools need `CHAIN_ENABLED=true`).
 
 <!-- TODO(datafund/provenance#33): replace <REFERENCE> with the published demo receipt. -->
 ```text

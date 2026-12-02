@@ -213,3 +213,108 @@ class TestInstallAndNetwork:
         for url in [preset["rpc_url"]] + preset["rpc_fallbacks"]:
             host = url.split("://", 1)[1].split("/", 1)[0]
             assert host in text, (doc.name, host)
+
+    @pytest.mark.parametrize("doc", [README, SKILL], ids=lambda p: p.name)
+    def test_rpc_override_rules_match_the_provider(self, doc):
+        """CHAIN_RPC_URL alone drops the preset fallbacks; CHAIN_RPC_URLS alone
+        keeps the preset primary (chain/provider.py, ChainProvider.__init__)."""
+        from swarm_provenance_mcp.chain.provider import ChainProvider
+
+        preset = CHAIN_PRESETS["base-sepolia"]
+        only_url = ChainProvider(chain="base-sepolia", rpc_url="https://a.example")
+        assert only_url._rpc_urls == ["https://a.example"]
+        only_urls = ChainProvider(
+            chain="base-sepolia", rpc_fallbacks=["https://b.example"]
+        )
+        assert only_urls._rpc_urls == [preset["rpc_url"], "https://b.example"]
+
+        text = doc.read_text(encoding="utf-8")
+        assert "set alone, it also drops the preset fallbacks" in text
+        assert "set alone, the preset primary stays first" in text
+
+
+class TestStampListGuidance:
+    def test_stamp_management_prompt_asks_for_the_full_list(self):
+        texts = _prompt_texts()
+        text = texts[("stamp-management", False)]
+        assert "list_stamps with all=true" in text
+        assert "to see all stamps" not in text
+
+
+class TestStorageRefInWorkflows:
+    """Every anchoring workflow links the data hash to its Swarm reference."""
+
+    @staticmethod
+    def _anchor_steps(text):
+        """Each anchor_hash( call, up to the next numbered step, arrow,
+        paragraph or code fence."""
+        return [
+            re.split(r"\n\s*\d+\. |\n→|\n\n|```", text[m.start():], maxsplit=1)[0]
+            for m in re.finditer(r"anchor_hash\(", text)
+        ]
+
+    def test_every_instruction_anchor_links_storage_ref(self):
+        steps = self._anchor_steps(srv.MCP_INSTRUCTIONS)
+        assert steps
+        for step in steps:
+            assert "storage_ref=<Swarm reference>" in step, step
+
+    def test_every_skills_anchor_links_storage_ref(self):
+        steps = self._anchor_steps(SKILLS.read_text(encoding="utf-8"))
+        assert steps
+        for step in steps:
+            assert "storage_ref=<Swarm reference>" in step, step
+
+    @pytest.mark.parametrize("section", ["### B:", "### C:", "### D:", "### F:"])
+    def test_transform_and_merge_workflows_set_storage_ref(self, section):
+        text = SKILLS.read_text(encoding="utf-8")
+        body = text.split(section, 1)[1].split("\n### ", 1)[0]
+        assert "set_storage_ref" in body, section
+
+    def test_chain_prompt_links_both(self):
+        text = _prompt_texts()[("provenance-chain-workflow", True)]
+        assert "storage_ref=<Swarm reference>" in text
+        assert "set_storage_ref(" in text
+
+
+class TestOutputWording:
+    async def test_no_stamps_line_asks_for_approval(self):
+        from unittest.mock import patch
+
+        from tests.test_tool_execution import call_tool_directly
+
+        with patch("swarm_provenance_mcp.server.gateway_client") as gw:
+            gw.list_stamps.return_value = {"stamps": [], "total_count": 0}
+            result = await call_tool_directly(srv.create_server(), "list_stamps", {})
+        text = result.content[0].text
+        assert "create your first stamp!" not in text
+        assert "only after the user approves its duration and size" in text
+
+    def test_no_writable_stamp_text_asks_for_approval(self):
+        blocked = {"pool": 1, "owned": 0, "other": 0, "spent": 0}
+        text = srv._no_writable_stamp_text(blocked, [], other_unnamed=0)
+        assert text.endswith(
+            "Purchase a stamp with purchase_stamp, only after the user approves "
+            "its duration and size"
+        )
+
+    def test_invalid_hash_message_names_both_terms(self):
+        with pytest.raises(ValueError) as err:
+            srv.validate_and_clean_reference_hash("xyz")
+        assert "reference hash" not in str(err.value)
+        assert "data hash or Swarm reference" in str(err.value)
+
+
+class TestRegistryManifestTerms:
+    def test_registry_uses_the_fixed_terms(self):
+        import json
+
+        path = ROOT / "docker" / "mcp-registry" / "tools.json"
+        entries = {e["name"]: e for e in json.loads(path.read_text("utf-8"))}
+        texts = [e["description"] for e in entries.values()]
+        texts += [t for e in entries.values() for t in e["parameters"].values()]
+        for text in texts:
+            assert "storage reference" not in text.lower(), text
+            plain = text.replace("swarm_hash", "")
+            assert not re.search(r"swarm[ _-]hash(?!\w)", plain, re.I), text
+        assert entries["anchor_hash"]["description"].startswith("Register a data hash")

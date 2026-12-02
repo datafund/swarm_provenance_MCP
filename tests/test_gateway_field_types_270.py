@@ -2291,7 +2291,7 @@ class TestRound13:
             )
         text = result.content[0].text
         assert not result.isError, text
-        assert f"Reference Hash: `{reference[2:]}`" in text
+        assert f"Swarm Reference: `{reference[2:]}`" in text
 
     async def test_upload_unknown_last_sentence(self, server):
         with patch("swarm_provenance_mcp.server.gateway_client") as gw:
@@ -3822,7 +3822,8 @@ GOLDEN_NUMERIC = {
         "_recommendations:\n"
         "  - No stamp this server can write to: 1 stamp cannot become usable "
         "(expired, about to expire, full, invalid depth, unreadable on the node, or "
-        "not found on the node). Purchase a stamp with purchase_stamp\n"
+        "not found on the node). Purchase a stamp with purchase_stamp, only after the "
+        "user approves its duration and size\n"
         "_gateway: http://localhost:8000 (connected)\n"
         "\n"
         "_next: purchase_stamp\n"
@@ -3847,7 +3848,8 @@ GOLDEN_NUMERIC = {
         "_recommendations:\n"
         "  - No stamp this server can write to: 1 stamp cannot become usable "
         "(expired, about to expire, full, invalid depth, unreadable on the node, or "
-        "not found on the node). Purchase a stamp with purchase_stamp\n"
+        "not found on the node). Purchase a stamp with purchase_stamp, only after the "
+        "user approves its duration and size\n"
         "_gateway: http://localhost:8000 (connected)\n"
         "\n"
         "_next: purchase_stamp\n"
@@ -3872,7 +3874,8 @@ GOLDEN_NUMERIC = {
         "_recommendations:\n"
         "  - No stamp this server can write to: 1 stamp cannot become usable "
         "(expired, about to expire, full, invalid depth, unreadable on the node, or "
-        "not found on the node). Purchase a stamp with purchase_stamp\n"
+        "not found on the node). Purchase a stamp with purchase_stamp, only after the "
+        "user approves its duration and size\n"
         "_gateway: http://localhost:8000 (connected)\n"
         "\n"
         "_next: purchase_stamp\n"
@@ -3949,7 +3952,8 @@ GOLDEN_NUMERIC = {
         "\n"
         "💡 No stamp this server can write to: 1 stamp cannot become usable (expired, "
         "about to expire, full, invalid depth, unreadable on the node, or not found "
-        "on the node). Purchase a stamp with purchase_stamp.\n"
+        "on the node). Purchase a stamp with purchase_stamp, only after the user "
+        "approves its duration and size.\n"
         "\n"
         "\n"
         "_next: purchase_stamp\n"
@@ -3974,7 +3978,8 @@ GOLDEN_NUMERIC = {
         "\n"
         "💡 No stamp this server can write to: 1 stamp cannot become usable (expired, "
         "about to expire, full, invalid depth, unreadable on the node, or not found "
-        "on the node). Purchase a stamp with purchase_stamp.\n"
+        "on the node). Purchase a stamp with purchase_stamp, only after the user "
+        "approves its duration and size.\n"
         "\n"
         "\n"
         "_next: purchase_stamp\n"
@@ -3999,7 +4004,8 @@ GOLDEN_NUMERIC = {
         "\n"
         "💡 No stamp this server can write to: 1 stamp cannot become usable (expired, "
         "about to expire, full, invalid depth, unreadable on the node, or not found "
-        "on the node). Purchase a stamp with purchase_stamp.\n"
+        "on the node). Purchase a stamp with purchase_stamp, only after the user "
+        "approves its duration and size.\n"
         "\n"
         "\n"
         "_next: purchase_stamp\n"

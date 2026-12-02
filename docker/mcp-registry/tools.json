@@ -82,7 +82,7 @@
   },
   {
     "name": "anchor_hash",
-    "description": "Register a hash on the blockchain as an immutable provenance record (costs gas). Requires CHAIN_ENABLED=true.",
+    "description": "Register a data hash on the blockchain as an immutable provenance record, optionally linked to its Swarm reference (costs gas). Requires CHAIN_ENABLED=true.",
     "parameters": {
       "swarm_hash": "string (required) — 64-char hex data hash (SHA-256 of the data) to anchor",
       "data_type": "string (optional) — data type of the record, default swarm-provenance",
@@ -141,7 +141,7 @@
   },
   {
     "name": "set_storage_ref",
-    "description": "Attach a Swarm storage reference to an existing on-chain record, set-once (costs gas). Requires CHAIN_ENABLED=true.",
+    "description": "Attach a Swarm reference to the on-chain record of a data hash, set-once (costs gas). Requires CHAIN_ENABLED=true.",
     "parameters": {
       "data_hash": "string (required) — 64-char hex data hash (SHA-256 of the data) of the existing on-chain record",
       "storage_ref": "string (required) — 64-char hex Swarm reference to link",
@@ -151,7 +151,7 @@
   },
   {
     "name": "lookup_by_storage_ref",
-    "description": "Find the on-chain provenance record by its Swarm storage reference (read-only). Requires CHAIN_ENABLED=true.",
+    "description": "Find the on-chain provenance record by its Swarm reference (read-only). Requires CHAIN_ENABLED=true.",
     "parameters": {
       "storage_ref": "string (required) — 64-char hex Swarm reference"
     }

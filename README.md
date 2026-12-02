@@ -64,7 +64,7 @@ This MCP server is specifically designed for provenance data use cases, leveragi
 The server needs outbound HTTPS. In a sandbox with an egress allowlist, allow these hosts, or the tool calls fail with connection errors:
 
 - The gateway: `provenance-gateway.datafund.io` by default, or the host in `SWARM_GATEWAY_URL`.
-- With `CHAIN_ENABLED=true` on `base-sepolia` (the default): the RPC `sepolia.base.org`, and the fallbacks the server tries after it, in order: `base-sepolia-rpc.publicnode.com`, `base-sepolia.drpc.org` and `base-sepolia.gateway.tenderly.co`. With `CHAIN_NAME=base`: `mainnet.base.org`, `base-rpc.publicnode.com` and `base.drpc.org`. `CHAIN_RPC_URL` and `CHAIN_RPC_URLS` replace these hosts.
+- With `CHAIN_ENABLED=true` on `base-sepolia` (the default): the RPC `sepolia.base.org`, and the fallbacks the server tries after it, in order: `base-sepolia-rpc.publicnode.com`, `base-sepolia.drpc.org` and `base-sepolia.gateway.tenderly.co`. With `CHAIN_NAME=base`: `mainnet.base.org`, `base-rpc.publicnode.com` and `base.drpc.org`. `CHAIN_RPC_URL` replaces the primary RPC; set alone, it also drops the preset fallbacks, so the server calls only that host. `CHAIN_RPC_URLS` (comma-separated) replaces the fallbacks; set alone, the preset primary stays first. Set both, and the server calls `CHAIN_RPC_URL`, then the `CHAIN_RPC_URLS` hosts in order.
 - `uvx` also needs PyPI the first time it runs the package.
 
 ### From PyPI

@@ -15,7 +15,7 @@ Data provenance tracks the **origin, ownership, and transformation history** of 
 | **Swarm Storage** | Content-addressed decentralized storage | Swarm network |
 | **On-Chain Anchoring** | Ownership + timestamp record that these tools cannot edit (the default chain is a testnet; see the Status section of the agent skill) | Base Sepolia (DataProvenance contract) |
 | **Transformation Lineage** | Links between original and derived data | On-chain state (contract v2 to v4; reads work on v3 and v4, see the note below) |
-| **Storage References** | Bidirectional hash ↔ storage location linking | On-chain state: read on contract v3 and v4; `set_storage_ref` needs contract v4 |
+| **Storage References** | Bidirectional data hash ↔ Swarm reference linking | On-chain state: read on contract v3 and v4; `set_storage_ref` needs contract v4 |
 
 **Why it matters:** Anyone can verify who stored data, when, and how it was transformed — without trusting a central authority.
 
@@ -70,7 +70,7 @@ When `restrict_original=true` is passed to `record_transform`, the original data
 
 ### 7. Storage references are set-once
 
-When a storage reference is attached to a data hash (via `anchor_hash` with `storage_ref` or `set_storage_ref`), it **cannot be changed or removed**. This creates an immutable bidirectional link between the data hash and its Swarm reference. Verify the reference is correct before setting it.
+When a Swarm reference is attached to a data hash as its storage reference (via `anchor_hash` with `storage_ref` or `set_storage_ref`), it **cannot be changed or removed**. This creates an immutable bidirectional link between the data hash and its Swarm reference. Verify the reference is correct before setting it.
 
 ### 8. Get the user's approval before anything is spent
 
@@ -147,24 +147,33 @@ Chain multiple transformations (e.g., raw → cleaned → anonymized → aggrega
 ```
 1. Anchor the root data       → Workflow A for the original dataset
 2. Transform step 1           → upload cleaned data, record_transform(original, cleaned, "Cleaned"),
-                                 each argument the data hash of that version
-3. Transform step 2           → upload anonymized data, record_transform(cleaned, anonymized, "Anonymized PII")
-4. Transform step 3           → upload aggregated data, record_transform(anonymized, aggregated, "Aggregated by region")
+                                 then set_storage_ref(data_hash=cleaned, storage_ref=<its Swarm reference>)
+3. Transform step 2           → upload anonymized data, record_transform(cleaned, anonymized, "Anonymized PII"),
+                                 then set_storage_ref(data_hash=anonymized, storage_ref=<its Swarm reference>)
+4. Transform step 3           → upload aggregated data, record_transform(anonymized, aggregated, "Aggregated by region"),
+                                 then set_storage_ref(data_hash=aggregated, storage_ref=<its Swarm reference>)
 5. get_provenance_chain       → verify the full lineage tree
+```
+
+Each argument of `record_transform` and `data_hash` of `set_storage_ref` is the data hash of that version; each `storage_ref` is the Swarm reference that `upload_data` returned for it. Each `set_storage_ref` is a separate chain write with its own quote flow (Workflow F).
+
+```
 ```
 
 Each `record_transform` is a separate chain write with its own quote flow. Each step's `new_hash` (a data hash) becomes the next step's `original_hash`. The auto-registration in `record_transform` ensures each intermediate hash is properly linked.
 
 ### D: Merge Multiple Sources
 
-Combine multiple datasets into one with verifiable provenance linking all sources. Use contract v3 or v4 for this workflow. `record_merge_transform` itself needs contract v2 or later, but steps 1 and 4 use `anchor_hash` and `get_provenance_chain`, which need v3 or v4.
+Combine multiple datasets into one with verifiable provenance linking all sources. Use contract v3 or v4 for this workflow. `record_merge_transform` itself needs contract v2 or later, but steps 1 and 5 use `anchor_hash` and `get_provenance_chain`, which need v3 or v4, and step 4 uses `set_storage_ref`, which needs v4.
 
 ```
 1. Anchor all source datasets    → Workflow A for each source data hash
 2. Upload merged data            → upload_data with the combined result; its SHA-256 is merged_hash
 3. record_merge_transform        → link [source_1, source_2, ...] → merged_hash (quote flow)
    (source_hashes, new_hash, description, new_data_type)
-4. get_provenance_chain          → verify merge is recorded (all sources linked to merged)
+4. set_storage_ref               → link merged_hash to its Swarm reference (quote flow)
+   (data_hash=merged_hash, storage_ref=<Swarm reference from step 2>)
+5. get_provenance_chain          → verify merge is recorded (all sources linked to merged)
 ```
 
 **Note:** All source hashes must be anchored, owned by the wallet and `ACTIVE` before calling `record_merge_transform`. Do not anchor the merged hash first: the contract refuses a new hash that is already registered. The merge supports 2–50 sources. The merged hash is auto-registered with the specified `new_data_type`.
@@ -338,7 +347,7 @@ If the output starts with `INCOMPLETE`, the lineage is partial. Do not treat it 
 | **Swarm reference** | The Swarm content address that `upload_data` returns, 64 hex characters (128 when encrypted). Taken by `download_data`, `storage_ref` and `lookup_by_storage_ref` |
 | **Stamp** | Prepaid storage ticket (BZZ) — configured by duration (hours) and size (small/medium/large) |
 | **Anchor** | Registering a data hash on the blockchain via `anchor_hash` |
-| **Storage reference** | A 64-char hex reference linking an on-chain data hash to its storage location: the Swarm reference. Set via `anchor_hash` (with `storage_ref`) or `set_storage_ref`. Set-once, immutable. Enables `lookup_by_storage_ref` reverse lookup |
+| **Storage reference** | The Swarm reference linked to an on-chain data hash (`storage_ref`), 64 hex characters. Set via `anchor_hash` (with `storage_ref`) or `set_storage_ref`. Set-once, immutable. Enables `lookup_by_storage_ref` reverse lookup |
 | **Transformation** | On-chain link between an original hash and a derived hash, recorded via `record_transform` |
 | **Merge transformation** | On-chain N-to-1 link combining multiple source hashes into one, recorded via `record_merge_transform` |
 | **Lineage / Provenance chain** | The full tree of transformations reachable from any hash (walks both directions), retrieved via `get_provenance_chain` |

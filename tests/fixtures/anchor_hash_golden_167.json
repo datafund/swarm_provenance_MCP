@@ -105,7 +105,7 @@
   "plain_bad_hash": {
     "calls": [],
     "isError": true,
-    "text": "Validation error: Invalid reference hash format. Expected 64-character hexadecimal string (without 0x prefix), got: xyz\n\nretryable: false"
+    "text": "Validation error: Invalid hash format. Expected a 64-character hexadecimal data hash or Swarm reference (without 0x prefix), got: xyz\n\nretryable: false"
   },
   "plain_data_type": {
     "calls": [

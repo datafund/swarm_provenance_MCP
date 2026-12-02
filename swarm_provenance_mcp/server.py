@@ -544,8 +544,10 @@ PROVENANCE RULES (critical):
 CHAIN WORKFLOW — store with on-chain provenance:
 health_check → list_stamps (use a "Usable" stamp if there is one) → purchase_stamp
 (only if none is usable, after the user's approval) → check_stamp_health → upload_data
-→ anchor_hash(swarm_hash=<data hash>; after the user's approval) → verify_hash
-The data hash is the SHA-256 of the data.
+→ anchor_hash(swarm_hash=<data hash>, storage_ref=<Swarm reference>; after the
+user's approval) → verify_hash
+The data hash is the SHA-256 of the data, the Swarm reference is what upload_data
+returned.
 
 CHAIN WORKFLOW — store with storage reference linking:
 health_check → list_stamps (use a "Usable" stamp if there is one) → purchase_stamp
@@ -716,7 +718,8 @@ def validate_and_clean_reference_hash(reference: str) -> str:
     # Validate format
     if not REFERENCE_HASH_PATTERN.fullmatch(reference):
         raise ValueError(
-            f"Invalid reference hash format. Expected 64-character hexadecimal string (without 0x prefix), got: {reference}"
+            "Invalid hash format. Expected a 64-character hexadecimal data hash "
+            f"or Swarm reference (without 0x prefix), got: {reference}"
         )
 
     return reference
@@ -1517,7 +1520,10 @@ def _no_writable_stamp_text(
                 f"{_REPEAT_TO_OPERATOR}"
             )
         return f"No stamp this server can write to{detail} {check}"
-    return f"No stamp this server can write to{detail} Purchase a stamp with purchase_stamp"
+    return (
+        f"No stamp this server can write to{detail} Purchase a stamp with "
+        "purchase_stamp, only after the user approves its duration and size"
+    )
 
 
 def _no_writable_stamp_next(
@@ -2916,7 +2922,7 @@ def create_server() -> Server:
                                 "Review my Swarm stamp inventory and recommend actions:\n\n"
                                 "list_stamps shows public stamps (accessMode 'shared'), which any gateway user can upload to, and can also show 'owned' and 'pool' stamps. This server sends no wallet, so the gateway refuses its uploads to 'owned' stamps (registered to the wallet that paid for them) and 'pool' stamps (gateway inventory). Only 'shared' stamps and stamps without an access mode are usable here. For production use with predictable capacity, recommend running your own Bee node or gateway.\n\n"
                                 "Steps:\n"
-                                "1. Call list_stamps to see all stamps. Its Status field says whether this server can upload to each stamp, and why not\n"
+                                "1. Call list_stamps with all=true to see every stamp (without it, list_stamps shows only the 5 usable stamps with the most time left). Its Status field says whether this server can upload to each stamp, and why not\n"
                                 "2. For stamps this server can use, check if usable, utilization, and TTL\n"
                                 "3. Call check_stamp_health on any stamp that looks concerning\n"
                                 "4. Recommend actions:\n"
@@ -3483,7 +3489,11 @@ async def handle_list_stamps(arguments: Dict[str, Any]) -> CallToolResult:
         else:
             shown_stamps = _top_usable_stamps(stamps)
         if not stamps:
-            response_text = "📭 No stamps found.\n\n💡 Use the 'purchase_stamp' tool to create your first stamp!"
+            response_text = (
+                "📭 No stamps found.\n\n💡 To create your first stamp, use the "
+                "'purchase_stamp' tool, only after the user approves its duration "
+                "and size."
+            )
         else:
             if show_all:
                 response_text = f"📋 Found {len(stamps)} stamp(s):\n\n"
@@ -3862,8 +3872,11 @@ async def handle_upload_data(arguments: Dict[str, Any]) -> CallToolResult:
         if sign:
             response_text += f"   Signing: {sign} (requested)\n"
         response_text += f"\n🔗 Retrieval Information:\n"
-        response_text += f"   Reference Hash: `{reference}`\n"
-        response_text += f"   💡 Copy this reference hash to download your data later using the 'download_data' tool."
+        response_text += f"   Swarm Reference: `{reference}`\n"
+        response_text += (
+            "   💡 Copy this Swarm reference to download your data later using "
+            "the 'download_data' tool."
+        )
 
         if sign:
             # The gateway's upload answer has no signature fields (it is

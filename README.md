@@ -74,6 +74,8 @@ Listed in the [MCP Registry](https://registry.modelcontextprotocol.io) as `io.gi
 
 mcp-name: io.github.datafund/swarm-provenance-mcp
 
+The server is also listed on [Glama](https://glama.ai/mcp/servers/datafund/swarm_provenance_MCP). There you can browse its tools and quality score, and try it online with the [MCP Inspector](https://glama.ai/mcp/inspector) before you install it.
+
 Run the server without installing it, with [uv](https://docs.astral.sh/uv/):
 ```bash
 uvx swarm-provenance-mcp

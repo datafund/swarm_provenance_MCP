@@ -31,16 +31,16 @@ DOCS = [SKILLS, SKILL, README, ECOSYSTEM]
 
 DATA_HASH = "data hash"
 SWARM_REF = "Swarm reference"
-EXAMPLE = "anchor_hash(swarm_hash=<data hash>, storage_ref=<Swarm reference>)"
+EXAMPLE = "anchor_hash(data_hash=<data hash>, storage_ref=<Swarm reference>)"
 
 # tool -> {parameter: term}. Verified against the handlers: the chain tools
 # pass the value as the record key (bytes32), storage_ref as the linked
 # storage reference, download_data as the Swarm address.
 HASH_PARAMETERS = {
-    "anchor_hash": {"swarm_hash": DATA_HASH, "storage_ref": SWARM_REF},
-    "verify_hash": {"swarm_hash": DATA_HASH},
-    "get_provenance": {"swarm_hash": DATA_HASH},
-    "get_provenance_chain": {"swarm_hash": DATA_HASH},
+    "anchor_hash": {"data_hash": DATA_HASH, "storage_ref": SWARM_REF},
+    "verify_hash": {"data_hash": DATA_HASH},
+    "get_provenance": {"data_hash": DATA_HASH},
+    "get_provenance_chain": {"data_hash": DATA_HASH},
     "record_transform": {"original_hash": DATA_HASH, "new_hash": DATA_HASH},
     "record_merge_transform": {"source_hashes": DATA_HASH, "new_hash": DATA_HASH},
     "set_storage_ref": {"data_hash": DATA_HASH, "storage_ref": SWARM_REF},
@@ -147,11 +147,18 @@ class TestHashTerms:
 
     @pytest.mark.parametrize(
         "tool",
-        [t for t, ps in HASH_PARAMETERS.items() if "swarm_hash" in ps],
+        [t for t, ps in HASH_PARAMETERS.items() if "data_hash" in ps],
     )
-    def test_swarm_hash_says_it_is_the_data_hash(self, tools, tool):
-        desc = tools[tool].inputSchema["properties"]["swarm_hash"]["description"]
+    def test_data_hash_says_it_is_the_data_hash(self, tools, tool):
+        desc = tools[tool].inputSchema["properties"]["data_hash"]["description"]
         assert "data hash" in desc and "SHA-256" in desc
+
+    @pytest.mark.parametrize(
+        "tool", ["anchor_hash", "verify_hash", "get_provenance", "get_provenance_chain"]
+    )
+    def test_swarm_hash_is_the_deprecated_name_of_data_hash(self, tools, tool):
+        desc = tools[tool].inputSchema["properties"]["swarm_hash"]["description"]
+        assert desc.startswith("Deprecated: old name of data_hash")
 
     @pytest.mark.parametrize(
         "tool", ["verify_hash", "get_provenance", "get_provenance_chain"]
@@ -172,6 +179,23 @@ class TestHashTerms:
             if re.search(r"swarm[ _-]hash(?!\w)", text.replace("swarm_hash", ""), re.I)
         ]
         assert found == []
+
+    @pytest.mark.parametrize(
+        "doc", [README, SKILL, SKILLS, ECOSYSTEM], ids=lambda p: p.name
+    )
+    def test_docs_teach_data_hash_not_swarm_hash(self, doc):
+        """swarm_hash is a deprecated alias of data_hash: no example passes
+        it, and every line that names it says it is deprecated."""
+        text = doc.read_text(encoding="utf-8")
+        assert "swarm_hash=" not in text
+        assert '"swarm_hash":' not in text
+        for line in text.splitlines():
+            if "swarm_hash" in line:
+                assert "deprecated" in line.lower(), (doc.name, line)
+
+    def test_agent_texts_pass_data_hash(self, tools):
+        for name, text in _all_agent_texts(tools).items():
+            assert "swarm_hash=" not in text, name
 
     def test_no_branch_that_anchors_the_swarm_reference(self, tools):
         for name, text in _all_agent_texts(tools).items():
@@ -215,10 +239,16 @@ class TestInstallAndNetwork:
             assert host in text, (doc.name, host)
 
     @pytest.mark.parametrize("doc", [README, SKILL], ids=lambda p: p.name)
-    def test_rpc_override_rules_match_the_provider(self, doc):
+    def test_rpc_override_rules_match_the_provider(self, doc, monkeypatch):
         """CHAIN_RPC_URL alone drops the preset fallbacks; CHAIN_RPC_URLS alone
         keeps the preset primary (chain/provider.py, ChainProvider.__init__)."""
         from swarm_provenance_mcp.chain.provider import ChainProvider
+
+        # Only the URL order is checked: skip the start-up eth_chainId call,
+        # which would reach the public preset RPC (tests/conftest.py fails it).
+        monkeypatch.setattr(
+            ChainProvider, "_check_chain_id_at_startup", lambda self, web3: None
+        )
 
         preset = CHAIN_PRESETS["base-sepolia"]
         only_url = ChainProvider(chain="base-sepolia", rpc_url="https://a.example")

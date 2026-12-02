@@ -157,12 +157,15 @@ class TestToolDefinitions:
             "health_check": [],
             "chain_balance": [],
             "chain_health": [],
-            "anchor_hash": ["swarm_hash"],
-            "verify_hash": ["swarm_hash"],
-            "get_provenance": ["swarm_hash"],
+            # data_hash or its deprecated alias swarm_hash: neither is
+            # required by the schema, the handler refuses a call with neither
+            # (tests/test_data_hash_alias_312.py).
+            "anchor_hash": [],
+            "verify_hash": [],
+            "get_provenance": [],
             "record_transform": ["original_hash", "new_hash"],
             "record_merge_transform": ["source_hashes", "new_hash"],
-            "get_provenance_chain": ["swarm_hash"],
+            "get_provenance_chain": [],
         }
 
         for tool in tool_list:

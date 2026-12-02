@@ -27,8 +27,13 @@
         },
         {
           "name": "CHAIN_ENABLED",
-          "description": "Turn on the on-chain tools (verify, anchor, lineage on Base Sepolia)",
-          "default": "false",
+          "description": "Chain tools on Base Sepolia. Unset: the read-only tools (verify, lineage). true: also the write tools (anchor), which need PROVENANCE_WALLET_KEY. false: none",
+          "isRequired": false
+        },
+        {
+          "name": "UPDATE_CHECK",
+          "description": "Let health_check ask pypi.org whether a newer release exists (true or false)",
+          "default": "true",
           "isRequired": false
         },
         {
@@ -54,8 +59,13 @@
         },
         {
           "name": "CHAIN_ENABLED",
-          "description": "Turn on the on-chain tools (verify, anchor, lineage on Base Sepolia)",
-          "default": "false",
+          "description": "Chain tools on Base Sepolia. Unset: the read-only tools (verify, lineage). true: also the write tools (anchor), which need PROVENANCE_WALLET_KEY. false: none",
+          "isRequired": false
+        },
+        {
+          "name": "UPDATE_CHECK",
+          "description": "Let health_check ask pypi.org whether a newer release exists (true or false)",
+          "default": "true",
           "isRequired": false
         },
         {

@@ -107,7 +107,7 @@ This makes our server valuable across a wide ecosystem of AI-powered application
 
 ## 📋 Available MCP Tools
 
-Our Swarm Provenance MCP server provides these 20 tools. The 10 chain tools are listed only when `CHAIN_ENABLED=true`:
+Our Swarm Provenance MCP server provides these 20 tools. The 5 read-only chain tools are listed by default (`CHAIN_ENABLED=false` turns them off); `chain_balance` and the 4 write tools are listed only when `CHAIN_ENABLED=true`:
 
 - `purchase_stamp` - Create new postage stamps for data uploads
 - `get_stamp_status` - Check stamp details and utilization
@@ -118,17 +118,17 @@ Our Swarm Provenance MCP server provides these 20 tools. The 10 chain tools are 
 - `check_stamp_health` - Diagnose stamp upload readiness with errors/warnings
 - `get_wallet_info` - Node wallet address and BZZ balance (diagnostic)
 - `get_notary_info` - Check notary signing service availability
-- `health_check` - Verify gateway and network connectivity
+- `health_check` - Verify gateway and network connectivity; says when a newer release is on PyPI (`UPDATE_CHECK=false` turns that check off)
 - `chain_balance` - Check on-chain wallet ETH balance with funding guidance *(requires `CHAIN_ENABLED=true` + wallet key)*
-- `chain_health` - Test blockchain RPC connectivity *(requires `CHAIN_ENABLED=true`)*
+- `chain_health` - Test blockchain RPC connectivity *(on by default, read-only)*
 - `anchor_hash` - Register a data hash (the SHA-256 of the data) on-chain, optionally linked to its Swarm reference as `storage_ref` *(requires `CHAIN_ENABLED=true` + wallet key, costs gas)*
-- `verify_hash` - Check if a data hash is registered on-chain *(requires `CHAIN_ENABLED=true`, read-only)*
-- `get_provenance` - Retrieve the full on-chain provenance record of a data hash *(requires `CHAIN_ENABLED=true`, read-only)*
+- `verify_hash` - Check if a data hash is registered on-chain *(on by default, read-only)*
+- `get_provenance` - Retrieve the full on-chain provenance record of a data hash *(on by default, read-only)*
 - `record_transform` - Record data transformation linking the original data hash to the new data hash *(requires `CHAIN_ENABLED=true` + wallet key, costs gas)*
 - `record_merge_transform` - Record an N-to-1 merge of 2 to 50 anchored source hashes into one new hash *(requires `CHAIN_ENABLED=true` + wallet key, costs gas)*
-- `get_provenance_chain` - Follow transformation lineage tree *(requires `CHAIN_ENABLED=true`, read-only)*
+- `get_provenance_chain` - Follow transformation lineage tree *(on by default, read-only)*
 - `set_storage_ref` - Attach a Swarm reference to an existing on-chain record, set once, owner only *(requires `CHAIN_ENABLED=true` + wallet key, costs gas)*
-- `lookup_by_storage_ref` - Find the on-chain record linked to a Swarm reference *(requires `CHAIN_ENABLED=true`, read-only)*
+- `lookup_by_storage_ref` - Find the on-chain record linked to a Swarm reference *(on by default, read-only)*
 
 The tools that cost gas (`anchor_hash`, `record_transform`, `record_merge_transform`, `set_storage_ref`) take `confirm` and `quote_id`. On mainnet, or with `CHAIN_REQUIRE_CONFIRM=true`, the first call sends nothing and returns a quote with a `quote_id`; after the user approves, call the tool again with the same arguments, `confirm: true` and the `quote_id`. See "Confirmed quotes for spending tools" in the README.
 

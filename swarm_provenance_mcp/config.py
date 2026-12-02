@@ -95,10 +95,15 @@ class Settings(BaseSettings):
         description="Payment mode for gateway requests (free = rate-limited free tier)",
     )
 
-    # Chain Anchoring Configuration
-    chain_enabled: bool = Field(
-        default=False,
-        description="Enable on-chain provenance anchoring via DataProvenance contract",
+    # Chain Anchoring Configuration. Three states: unset (None) lists the
+    # read-only chain tools, true lists every chain tool (writes also need
+    # PROVENANCE_WALLET_KEY), false lists none.
+    chain_enabled: Optional[bool] = Field(
+        default=None,
+        description=(
+            "Chain tools: unset lists the read-only ones, true lists all of them "
+            "(writes also need PROVENANCE_WALLET_KEY), false turns them off"
+        ),
     )
 
     chain_name: str = Field(
@@ -177,11 +182,33 @@ class Settings(BaseSettings):
         description="Require confirm=true on gas-spending tools (unset: mainnet only)",
     )
 
+    update_check: bool = Field(
+        default=True,
+        description="Let health_check ask pypi.org whether a newer release exists",
+    )
+
     max_stamp_duration_hours: int = Field(
         default=8760,
         ge=24,
         description="Maximum duration_hours accepted by purchase_stamp and extend_stamp",
     )
+
+    @field_validator("chain_enabled", "chain_require_confirm", mode="before")
+    @classmethod
+    def _empty_optional_bool_is_unset(cls, value):
+        # A client template can pass CHAIN_ENABLED="" or CHAIN_REQUIRE_CONFIRM="":
+        # treat it as unset.
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("update_check", mode="before")
+    @classmethod
+    def _empty_update_check_is_default(cls, value):
+        # UPDATE_CHECK="" from a client template means the default (on).
+        if isinstance(value, str) and not value.strip():
+            return True
+        return value
 
     @field_validator("swarm_gateway_url")
     @classmethod

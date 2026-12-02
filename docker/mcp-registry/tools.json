@@ -77,34 +77,37 @@
   },
   {
     "name": "chain_health",
-    "description": "Test blockchain RPC connectivity for on-chain provenance. Requires CHAIN_ENABLED=true.",
+    "description": "Test blockchain RPC connectivity for on-chain provenance. Listed by default; CHAIN_ENABLED=false turns it off.",
     "parameters": {}
   },
   {
     "name": "anchor_hash",
     "description": "Register a data hash on the blockchain as an immutable provenance record, optionally linked to its Swarm reference (costs gas). Requires CHAIN_ENABLED=true.",
     "parameters": {
-      "swarm_hash": "string (required) — 64-char hex data hash (SHA-256 of the data) to anchor",
+      "data_hash": "string (optional) — 64-char hex data hash (SHA-256 of the data) to anchor; required unless the deprecated swarm_hash is given",
       "data_type": "string (optional) — data type of the record, default swarm-provenance",
       "owner": "string (optional) — Ethereum address to register as the data owner, default the wallet",
       "storage_ref": "string (optional) — 64-char hex Swarm reference (from upload_data) to link with the data hash",
       "confirm": "boolean (optional) — set to true, with quote_id, to send the transaction",
-      "quote_id": "string (optional) — the quote_id returned by the quote for exactly these arguments"
+      "quote_id": "string (optional) — the quote_id returned by the quote for exactly these arguments",
+      "swarm_hash": "string (optional) — Deprecated: old name of data_hash. Pass data_hash instead."
     }
   },
   {
     "name": "verify_hash",
-    "description": "Check whether a data hash is registered on the blockchain (read-only). Requires CHAIN_ENABLED=true.",
+    "description": "Check whether a data hash is registered on the blockchain (read-only). Listed by default; CHAIN_ENABLED=false turns it off.",
     "parameters": {
-      "swarm_hash": "string (required) — 64-char hex data hash (SHA-256 of the data)",
-      "expected_owner": "string (optional) — Ethereum address the record must belong to"
+      "data_hash": "string (optional) — 64-char hex data hash (SHA-256 of the data); required unless the deprecated swarm_hash is given",
+      "expected_owner": "string (optional) — Ethereum address the record must belong to",
+      "swarm_hash": "string (optional) — Deprecated: old name of data_hash. Pass data_hash instead."
     }
   },
   {
     "name": "get_provenance",
-    "description": "Retrieve the full on-chain provenance record for a data hash (read-only). Requires CHAIN_ENABLED=true.",
+    "description": "Retrieve the full on-chain provenance record for a data hash (read-only). Listed by default; CHAIN_ENABLED=false turns it off.",
     "parameters": {
-      "swarm_hash": "string (required) — 64-char hex data hash (SHA-256 of the data)"
+      "data_hash": "string (optional) — 64-char hex data hash (SHA-256 of the data); required unless the deprecated swarm_hash is given",
+      "swarm_hash": "string (optional) — Deprecated: old name of data_hash. Pass data_hash instead."
     }
   },
   {
@@ -133,10 +136,11 @@
   },
   {
     "name": "get_provenance_chain",
-    "description": "Follow the transformation lineage of a data hash in both directions (read-only). Requires CHAIN_ENABLED=true.",
+    "description": "Follow the transformation lineage of a data hash in both directions (read-only). Listed by default; CHAIN_ENABLED=false turns it off.",
     "parameters": {
-      "swarm_hash": "string (required) — 64-char hex data hash (SHA-256 of the data)",
-      "max_depth": "integer (optional) — maximum depth to traverse, default 10"
+      "data_hash": "string (optional) — 64-char hex data hash (SHA-256 of the data); required unless the deprecated swarm_hash is given",
+      "max_depth": "integer (optional) — maximum depth to traverse, default 10",
+      "swarm_hash": "string (optional) — Deprecated: old name of data_hash. Pass data_hash instead."
     }
   },
   {
@@ -151,7 +155,7 @@
   },
   {
     "name": "lookup_by_storage_ref",
-    "description": "Find the on-chain provenance record by its Swarm reference (read-only). Requires CHAIN_ENABLED=true.",
+    "description": "Find the on-chain provenance record by its Swarm reference (read-only). Listed by default; CHAIN_ENABLED=false turns it off.",
     "parameters": {
       "storage_ref": "string (required) — 64-char hex Swarm reference"
     }

@@ -319,7 +319,9 @@ class TestConfirmation:
         assert "Confirmation required: nothing was sent" in text
         assert "confirm: true" in text
         assert "0.5 gwei" in text  # the fee cap
-        assert f'swarm_hash: "{H1}"' in text  # the quote echoes the action
+        # The quote echoes the action under the documented name, data_hash,
+        # also when the call used the deprecated swarm_hash.
+        assert f'data_hash: "{H1}"' in text
         assert "quote_id: " in text
         client.anchor.assert_not_called()
         client.anchor_for.assert_not_called()

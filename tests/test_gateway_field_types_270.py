@@ -198,7 +198,8 @@ TOOLS = {
         {"check_stamp_health": _check_body},
     ),
     "get_stamp_status": ({"stamp_id": TEST_STAMP_ID}, {"get_stamp_details": _details}),
-    "list_stamps": ({}, {"list_stamps": lambda: _list_body(usable=True)}),
+    # all=true: every stamp in gateway order, as before #312.
+    "list_stamps": ({"all": True}, {"list_stamps": lambda: _list_body(usable=True)}),
     # Two stamps: a pool stamp (not usable by this server) and a usable
     # shared one. A bad second entry must not leave only the pool stamp to
     # decide on a purchase.
@@ -206,7 +207,7 @@ TOOLS = {
         {},
         {"health_check": _health, "list_stamps": lambda: _two_stamps()},
     ),
-    "list_stamps[two]": ({}, {"list_stamps": lambda: _two_stamps()}),
+    "list_stamps[two]": ({"all": True}, {"list_stamps": lambda: _two_stamps()}),
     "purchase_stamp": (
         {"duration_hours": 24, "label": "run-1"},
         {"purchase_stamp": _purchase_body},
@@ -2290,7 +2291,7 @@ class TestRound13:
             )
         text = result.content[0].text
         assert not result.isError, text
-        assert f"Reference Hash: `{reference[2:]}`" in text
+        assert f"Swarm Reference: `{reference[2:]}`" in text
 
     async def test_upload_unknown_last_sentence(self, server):
         with patch("swarm_provenance_mcp.server.gateway_client") as gw:
@@ -3821,7 +3822,8 @@ GOLDEN_NUMERIC = {
         "_recommendations:\n"
         "  - No stamp this server can write to: 1 stamp cannot become usable "
         "(expired, about to expire, full, invalid depth, unreadable on the node, or "
-        "not found on the node). Purchase a stamp with purchase_stamp\n"
+        "not found on the node). Purchase a stamp with purchase_stamp, only after the "
+        "user approves its duration and size\n"
         "_gateway: http://localhost:8000 (connected)\n"
         "\n"
         "_next: purchase_stamp\n"
@@ -3846,7 +3848,8 @@ GOLDEN_NUMERIC = {
         "_recommendations:\n"
         "  - No stamp this server can write to: 1 stamp cannot become usable "
         "(expired, about to expire, full, invalid depth, unreadable on the node, or "
-        "not found on the node). Purchase a stamp with purchase_stamp\n"
+        "not found on the node). Purchase a stamp with purchase_stamp, only after the "
+        "user approves its duration and size\n"
         "_gateway: http://localhost:8000 (connected)\n"
         "\n"
         "_next: purchase_stamp\n"
@@ -3871,7 +3874,8 @@ GOLDEN_NUMERIC = {
         "_recommendations:\n"
         "  - No stamp this server can write to: 1 stamp cannot become usable "
         "(expired, about to expire, full, invalid depth, unreadable on the node, or "
-        "not found on the node). Purchase a stamp with purchase_stamp\n"
+        "not found on the node). Purchase a stamp with purchase_stamp, only after the "
+        "user approves its duration and size\n"
         "_gateway: http://localhost:8000 (connected)\n"
         "\n"
         "_next: purchase_stamp\n"
@@ -3948,7 +3952,8 @@ GOLDEN_NUMERIC = {
         "\n"
         "💡 No stamp this server can write to: 1 stamp cannot become usable (expired, "
         "about to expire, full, invalid depth, unreadable on the node, or not found "
-        "on the node). Purchase a stamp with purchase_stamp.\n"
+        "on the node). Purchase a stamp with purchase_stamp, only after the user "
+        "approves its duration and size.\n"
         "\n"
         "\n"
         "_next: purchase_stamp\n"
@@ -3973,7 +3978,8 @@ GOLDEN_NUMERIC = {
         "\n"
         "💡 No stamp this server can write to: 1 stamp cannot become usable (expired, "
         "about to expire, full, invalid depth, unreadable on the node, or not found "
-        "on the node). Purchase a stamp with purchase_stamp.\n"
+        "on the node). Purchase a stamp with purchase_stamp, only after the user "
+        "approves its duration and size.\n"
         "\n"
         "\n"
         "_next: purchase_stamp\n"
@@ -3998,7 +4004,8 @@ GOLDEN_NUMERIC = {
         "\n"
         "💡 No stamp this server can write to: 1 stamp cannot become usable (expired, "
         "about to expire, full, invalid depth, unreadable on the node, or not found "
-        "on the node). Purchase a stamp with purchase_stamp.\n"
+        "on the node). Purchase a stamp with purchase_stamp, only after the user "
+        "approves its duration and size.\n"
         "\n"
         "\n"
         "_next: purchase_stamp\n"

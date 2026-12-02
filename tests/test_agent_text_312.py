@@ -351,3 +351,45 @@ class TestDownloadAndNotaryDataHash:
     def test_skills_workflow_c_has_no_empty_fence(self):
         text = SKILLS.read_text(encoding="utf-8")
         assert "```\n```" not in text
+
+
+# A sentence that ties the SHA-256 of uploaded, downloaded or stored bytes
+# to the data hash must say for which upload it holds: for a notary-signed
+# upload the stored bytes are the signed document, not the data (#312).
+_BYTES_HASH = re.compile(
+    r"SHA-256 of the (?:(?:uploaded|downloaded|original|stored) )?bytes"
+    r"|SHA-256 of the bytes you uploaded"
+    r"|compare its SHA-256 with the data hash",
+    re.I,
+)
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z`])|\n\s*\n|\n\s*[-*] |\n\s*\d+\. ")
+
+
+def _bytes_hash_sentences(text):
+    for sentence in _SENTENCE_END.split(text):
+        flat = " ".join(sentence.split())
+        if _BYTES_HASH.search(flat) and re.search(r"data hash", flat, re.I):
+            yield flat
+
+
+class TestBytesHashIsQualified:
+    def test_every_sentence_names_the_upload_kind(self, tools):
+        texts = _all_agent_texts(tools)
+        for name in ("CLAUDE.md", "tools.json"):
+            path = (
+                ROOT / name
+                if name == "CLAUDE.md"
+                else ROOT / "docker" / "mcp-registry" / name
+            )
+            texts[name] = path.read_text(encoding="utf-8")
+        bad = [
+            (name, sentence)
+            for name, text in texts.items()
+            for sentence in _bytes_hash_sentences(text)
+            if not re.search(r"unsigned|notary", sentence, re.I)
+        ]
+        assert bad == []
+
+    def test_the_check_finds_an_unqualified_sentence(self):
+        text = "The result includes the SHA-256 of the bytes, the data hash."
+        assert list(_bytes_hash_sentences(text))

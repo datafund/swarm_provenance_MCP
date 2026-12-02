@@ -101,7 +101,7 @@ The tools use two different 64-character hex values. Do not mix them up.
 - **Data hash**: the SHA-256 of the data. It is the key of an on-chain record. `anchor_hash` registers it (the parameter is named `swarm_hash`, but it takes the data hash), and `verify_hash`, `get_provenance`, `get_provenance_chain`, `record_transform`, `record_merge_transform` and `set_storage_ref` (`data_hash`) take it.
 - **Swarm reference**: the Swarm address that `upload_data` returns (128 characters when encrypted). `download_data` takes it, and so do `storage_ref` in `anchor_hash` and `set_storage_ref`, and `lookup_by_storage_ref`. A `storage_ref` must be 64 characters.
 
-Worked example: `upload_data` returns a Swarm reference. The data hash is the SHA-256 of the bytes you uploaded (the UTF-8 bytes of `data`). `upload_data` does not return it: compute it, or call `download_data` on the Swarm reference and use its `SHA-256 of the original bytes` line, which is the SHA-256 of the stored bytes; for an unsigned upload those are the bytes you uploaded. Then call `anchor_hash(swarm_hash=<data hash>, storage_ref=<Swarm reference>)`. The SDK and the dataprovenance app anchor the same way: the SHA-256 of the user's original data, never of a wrapper or a signed document.
+Worked example: `upload_data` returns a Swarm reference. For an unsigned upload, the data hash is the SHA-256 of the bytes you uploaded (the UTF-8 bytes of `data`). `upload_data` does not return it: compute it, or call `download_data` on the Swarm reference and use its `SHA-256 of the original bytes` line, which is the SHA-256 of the stored bytes; for an unsigned upload those are the bytes you uploaded. Then call `anchor_hash(swarm_hash=<data hash>, storage_ref=<Swarm reference>)`. The SDK and the dataprovenance app anchor the same way: the SHA-256 of the user's original data, never of a wrapper or a signed document.
 
 A notary-signed upload is different. The gateway stores a signed document (your document plus a `signatures` entry), so the `download_data` line is the hash of that stored document, not the data hash. The data hash of a notary-signed upload is the SHA-256 of the `data` field as canonical JSON: Python `json.dumps(data, sort_keys=True, separators=(',', ':'))`, encoded as UTF-8. This is the value the notary signs (its signature entry records it as `data_hash`) and the value the SDK records as `content_hash` for raw documents. This server does not compute it or check the signature entry: compute it yourself, or use the SDK or CLI. The same holds for a document uploaded by the SDK or CLI: its data hash is the document's `content_hash`, not the `download_data` line. A record that an older workflow or the Swarm Provenance CLI's `chain anchor` anchored with a Swarm reference as its key can be checked by passing that Swarm reference to `verify_hash`, `get_provenance` or `get_provenance_chain`.
 
@@ -118,7 +118,8 @@ Register data on Swarm with an on-chain ownership record that these tools cannot
                                 (only if list_stamps has no usable stamp; get the user's approval first)
 5. check_stamp_health         → poll until can_upload: true (uses propagationStatus + estimatedReadyAt)
 6. upload_data                → store data, receive the Swarm reference
-7. take the data hash         → SHA-256 of the uploaded bytes (see Two hashes)
+7. take the data hash         → for an unsigned upload, the SHA-256 of the uploaded bytes
+                                (notary-signed: see Two hashes)
 8. anchor_hash(               → register the data hash on-chain with the
      swarm_hash=<data hash>,    Swarm reference linked (quote flow)
      storage_ref=<Swarm reference>)
@@ -221,6 +222,8 @@ Inspect provenance records without a wallet.
 4. get_provenance_chain(<data hash>) → follow transformation lineage tree
 5. download_data(<Swarm reference>) → retrieve the actual data from Swarm; read its "Reference check" line,
                                       and compare its SHA-256 with the data hash
+                                      (they match for an unsigned upload_data; not for a
+                                      notary-signed or SDK/CLI document, see Two hashes)
 ```
 
 `download_data` reports content as verified only when it is at most 4096 bytes and its single-chunk Swarm address equals the reference. A reference from `upload_data` most likely names a `/bzz` manifest, so its check usually says "not checked": nothing proves the bytes belong to the reference. Following manifests needs a raw chunk endpoint on the gateway (datafund/swarm_connect#499).

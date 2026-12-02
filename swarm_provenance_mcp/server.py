@@ -506,9 +506,9 @@ TWO HASHES:
   record_transform and record_merge_transform take it.
 - Swarm reference: the Swarm address that upload_data returns (64 hex). storage_ref,
   download_data and lookup_by_storage_ref take it.
-- Example: upload_data returns a Swarm reference; the data hash is the SHA-256 of the
-  uploaded bytes (for an unsigned upload, download_data prints it as "SHA-256 of the
-  original bytes"); then
+- Example: upload_data returns a Swarm reference; for an unsigned upload, the data
+  hash is the SHA-256 of the uploaded bytes (download_data prints it as "SHA-256 of
+  the original bytes"); then
   anchor_hash(swarm_hash=<data hash>, storage_ref=<Swarm reference>).
 - For a notary-signed upload, the data hash is the SHA-256 of the data field as
   canonical JSON (Python json.dumps(data, sort_keys=True, separators=(',', ':'))),
@@ -2342,7 +2342,7 @@ def create_server() -> Server:
             ),
             Tool(
                 name="upload_data",
-                description="Upload data to the Swarm network using a usable postage stamp. Takes a usable stamp_id: one that list_stamps marks Usable, or, only if none is usable and the user approved the purchase, one from purchase_stamp. Confirm the stamp is ready with check_stamp_health before uploading. Max 4KB per upload. Returns the Swarm reference (64 hex characters): pass it to download_data to retrieve the content later, and as storage_ref to anchor_hash. The data hash that the chain tools take is the SHA-256 of the uploaded bytes, which this tool does not return.",
+                description="Upload data to the Swarm network using a usable postage stamp. Takes a usable stamp_id: one that list_stamps marks Usable, or, only if none is usable and the user approved the purchase, one from purchase_stamp. Confirm the stamp is ready with check_stamp_health before uploading. Max 4KB per upload. Returns the Swarm reference (64 hex characters): pass it to download_data to retrieve the content later, and as storage_ref to anchor_hash. For an unsigned upload, the data hash that the chain tools take is the SHA-256 of the uploaded bytes, which this tool does not return. For a notary-signed upload it is not: see anchor_hash (this server does not compute it).",
                 inputSchema={
                     "type": "object",
                     "properties": {
@@ -2389,7 +2389,7 @@ def create_server() -> Server:
             ),
             Tool(
                 name="download_data",
-                description="Download data from the Swarm network using a Swarm reference, retrieved through the gateway's Bee node. The reference can come from upload_data or any other Swarm upload. Returns the decoded content for text/JSON, or size and type metadata for binary data, plus the SHA-256 of the bytes (the data hash that the chain tools take) and a 'Reference check' line. The content is 'verified' only when it is at most 4096 bytes and its single-chunk Swarm address equals the reference. Otherwise the check says 'not checked' and why: references from upload_data most likely name a /bzz manifest, which this server cannot check; the content is larger than one chunk; or the reference is encrypted. Treat unchecked content as unverified. A not-found result says whether the gateway is connected to the Swarm network — do not re-upload when it is not.",
+                description="Download data from the Swarm network using a Swarm reference, retrieved through the gateway's Bee node. The reference can come from upload_data or any other Swarm upload. Returns the decoded content for text/JSON, or size and type metadata for binary data, plus the SHA-256 of the bytes (for content stored by an unsigned upload_data, the data hash that the chain tools take; for a notary-signed upload it is the hash of the signed document, not the data hash, see anchor_hash) and a 'Reference check' line. The content is 'verified' only when it is at most 4096 bytes and its single-chunk Swarm address equals the reference. Otherwise the check says 'not checked' and why: references from upload_data most likely name a /bzz manifest, which this server cannot check; the content is larger than one chunk; or the reference is encrypted. Treat unchecked content as unverified. A not-found result says whether the gateway is connected to the Swarm network — do not re-upload when it is not.",
                 inputSchema={
                     "type": "object",
                     "properties": {
@@ -2464,9 +2464,9 @@ def create_server() -> Server:
                             "data type. swarm_hash is the data hash: the SHA-256 of "
                             "the data (64 hex). storage_ref is the Swarm reference "
                             "that upload_data returned; the two must differ. "
-                            "Example: upload_data returns a Swarm reference; the "
-                            "data hash is the SHA-256 of the uploaded bytes (for an "
-                            "unsigned upload, the 'SHA-256 of the original bytes' "
+                            "Example: upload_data returns a Swarm reference; for an "
+                            "unsigned upload, the data hash is the SHA-256 of the "
+                            "uploaded bytes (the 'SHA-256 of the original bytes' "
                             "line of download_data); then call "
                             "anchor_hash(swarm_hash=<data hash>, storage_ref=<Swarm "
                             "reference>). "
@@ -2973,9 +2973,10 @@ def create_server() -> Server:
                 f"(size 'small' for small data).\n"
                 f"4. Poll check_stamp_health every 15 seconds until can_upload is true (up to 2 minutes)\n"
                 f"5. Call upload_data with the data and your stamp_id — save the Swarm reference it returns\n"
-                f"6. Take the data hash: the SHA-256 of the uploaded bytes, or, for "
-                f"an unsigned upload, the 'SHA-256 of the original bytes' line of "
-                f"download_data on the Swarm reference. {_NOTARY_DATA_HASH}\n"
+                f"6. Take the data hash. For an unsigned upload, it is the SHA-256 "
+                f"of the uploaded bytes, also shown as the 'SHA-256 of the original "
+                f"bytes' line of download_data on the Swarm reference. "
+                f"{_NOTARY_DATA_HASH}\n"
                 f"7. After the user's approval, call anchor_hash(swarm_hash="
                 f"<data hash>, storage_ref=<Swarm reference>). The two values "
                 f"must differ.\n"

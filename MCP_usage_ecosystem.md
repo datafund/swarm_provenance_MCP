@@ -114,7 +114,7 @@ Our Swarm Provenance MCP server provides these 20 tools. The 10 chain tools are 
 - `list_stamps` - List local stamps with access mode (shared/owned/pool; this server can upload only to shared stamps). By default it shows the 5 usable stamps with the most time left and a count line; `all: true` lists every stamp. Expiry times are ISO 8601 UTC
 - `extend_stamp` - Extend an existing stamp's time to live by `duration_hours` (does not add storage capacity)
 - `upload_data` - Store data on Swarm network (4KB limit)
-- `download_data` - Retrieve data from Swarm by Swarm reference; the result includes the SHA-256 of the bytes (the data hash)
+- `download_data` - Retrieve data from Swarm by Swarm reference; the result includes the SHA-256 of the bytes (the data hash for content stored by an unsigned `upload_data`; for a notary-signed upload it is the hash of the signed document, not the data hash)
 - `check_stamp_health` - Diagnose stamp upload readiness with errors/warnings
 - `get_wallet_info` - Node wallet address and BZZ balance (diagnostic)
 - `get_notary_info` - Check notary signing service availability

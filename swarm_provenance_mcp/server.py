@@ -473,13 +473,14 @@ STAMP OWNERSHIP:
 
 TYPICAL WORKFLOW:
 1. health_check — verify gateway is reachable
-2. purchase_stamp — create your own stamp (or use one you previously purchased)
-3. The stamp may be available immediately (from the gateway's stamp pool) or may need
-   up to 2 minutes to propagate on the blockchain (if the pool was empty and a fresh
-   stamp was minted). Use check_stamp_health to poll — it returns can_upload: true
-   when the stamp is ready.
-4. upload_data — store data, get a reference hash back
-5. download_data — retrieve data using the reference hash
+2. list_stamps — use a stamp it marks "Usable". Only if none is usable or pending,
+   and only after the user's approval, call purchase_stamp to buy one.
+3. A purchased stamp may be available immediately (from the gateway's stamp pool)
+   or may need up to 2 minutes to propagate on the blockchain (if the pool was empty
+   and a fresh stamp was minted). Use check_stamp_health to poll — it returns
+   can_upload: true when the stamp is ready.
+4. upload_data — store data, get a Swarm reference back
+5. download_data — retrieve data using the Swarm reference
 
 KEY CONSTRAINTS:
 - Max upload size: 4KB (4096 bytes) per request
@@ -491,12 +492,26 @@ KEY CONSTRAINTS:
 - A stamp can be reused for multiple uploads until capacity or TTL is exhausted
 
 TOOL RELATIONSHIPS:
-- purchase_stamp → returns stamp_id → use with upload_data, check_stamp_health, get_stamp_status, extend_stamp
-- upload_data → returns reference hash → use with download_data
+- list_stamps → a "Usable" stamp_id (or purchase_stamp, only if none is usable and the user approved) → use with upload_data, check_stamp_health, get_stamp_status, extend_stamp
+- upload_data → returns a Swarm reference → use with download_data, and as
+  storage_ref in anchor_hash
 - check_stamp_health gives detailed diagnostics; get_stamp_status gives raw stamp data
 - extend_stamp increases TTL via duration_hours (not capacity)
 - anchor_hash → optional storage_ref (with or without owner) → lookup_by_storage_ref
-- set_storage_ref → links storage ref to an already-anchored hash (set-once) → use lookup_by_storage_ref to verify
+- set_storage_ref → links a Swarm reference to an already-anchored data hash (set-once) → use lookup_by_storage_ref to verify
+
+TWO HASHES:
+- Data hash: the SHA-256 of the data (64 hex). It is the record key: anchor_hash
+  registers it (as swarm_hash), and verify_hash, get_provenance, get_provenance_chain,
+  record_transform and record_merge_transform take it.
+- Swarm reference: the Swarm address that upload_data returns (64 hex). storage_ref,
+  download_data and lookup_by_storage_ref take it.
+- Example: upload_data returns a Swarm reference; the data hash is the SHA-256 of the
+  uploaded bytes (download_data prints it as "SHA-256 of the original bytes", also
+  for a notary-signed upload); then
+  anchor_hash(swarm_hash=<data hash>, storage_ref=<Swarm reference>).
+- A record that an older workflow or the Swarm Provenance CLI anchored with a Swarm
+  reference as its key can be checked by passing that Swarm reference.
 
 ERRORS:
 - "Not usable" / "NOT_FOUND": stamp not yet propagated — poll check_stamp_health every 15s (up to 2 min)
@@ -504,16 +519,16 @@ ERRORS:
 
 CHAIN ANCHORING (optional):
 When chain_enabled=true, on-chain provenance tools become available (blockchain dependencies are included in the default install).
-These register Swarm hashes in the DataProvenance smart contract __CHAIN_NETWORK__, creating an immutable on-chain record.
+These register data hashes in the DataProvenance smart contract __CHAIN_NETWORK__, creating an immutable on-chain record.
 - chain_health — test RPC connectivity (no wallet needed)
 - chain_balance — check wallet ETH balance with funding guidance when low
-- anchor_hash — register a Swarm hash on-chain, optionally with a storage_ref for bidirectional lookup (costs gas, requires funded wallet)
-- verify_hash — check if a Swarm hash is registered on-chain (read-only, no gas)
+- anchor_hash — register a data hash on-chain, optionally with a storage_ref (the Swarm reference) for bidirectional lookup (costs gas, requires funded wallet)
+- verify_hash — check if a data hash is registered on-chain (read-only, no gas)
 - get_provenance — retrieve full provenance record: owner, timestamp, data type, status, storage ref, transformations, accessors (read-only)
 - record_transform — record data transformation linking original to new hash, creating lineage (costs gas; optionally restricts original)
 - get_provenance_chain — follow transformation lineage for a hash, building a tree of how data evolved (read-only)
-- set_storage_ref — attach a Swarm storage reference to an existing on-chain record (set-once, owner-only, costs gas)
-- lookup_by_storage_ref — reverse lookup: find the provenance record by its Swarm storage reference (read-only, no gas)
+- set_storage_ref — attach a Swarm reference to an existing on-chain record (set-once, owner-only, costs gas)
+- lookup_by_storage_ref — reverse lookup: find the provenance record by its Swarm reference (read-only, no gas)
 The health_check tool reports chain status alongside gateway status.
 
 PROVENANCE RULES (critical):
@@ -529,21 +544,22 @@ PROVENANCE RULES (critical):
 CHAIN WORKFLOW — store with on-chain provenance:
 health_check → list_stamps (use a "Usable" stamp if there is one) → purchase_stamp
 (only if none is usable, after the user's approval) → check_stamp_health → upload_data
-→ anchor_hash (after the user's approval) → verify_hash
+→ anchor_hash(swarm_hash=<data hash>; after the user's approval) → verify_hash
+The data hash is the SHA-256 of the data.
 
 CHAIN WORKFLOW — store with storage reference linking:
 health_check → list_stamps (use a "Usable" stamp if there is one) → purchase_stamp
 (only if none is usable, after the user's approval) → upload_data
-→ anchor_hash (after the user's approval) → lookup_by_storage_ref
-In anchor_hash, swarm_hash is the SHA-256 of the data and storage_ref is the
-Swarm reference from upload_data. The two must differ.
+→ anchor_hash(swarm_hash=<data hash>, storage_ref=<Swarm reference>; after the
+user's approval) → lookup_by_storage_ref
+The data hash is the SHA-256 of the data, the Swarm reference is what upload_data
+returned. The two must differ.
 
 CHAIN WORKFLOW — record a transformation:
-upload_data (transformed data) → record_transform (original, new, description;
-after the user's approval) → upload_data (to Swarm) → set_storage_ref (link Swarm ref
-to new hash; after the user's approval) → get_provenance_chain
-set_storage_ref applies only when new is the SHA-256 of the transformed data. When
-new is the Swarm reference itself, skip it: a storage ref must differ from its hash.
+upload_data (transformed data, returns its Swarm reference) → record_transform
+(original and new data hashes, description; after the user's approval) →
+set_storage_ref (data_hash=new data hash, storage_ref=its Swarm reference; after the
+user's approval) → get_provenance_chain
 
 SPENDING: get the user's approval before purchase_stamp, extend_stamp and each
 gas-spending call (anchor_hash, record_transform, record_merge_transform,
@@ -2271,7 +2287,11 @@ def create_server() -> Server:
                     "properties": {
                         "all": {
                             "type": "boolean",
-                            "description": f"List every stamp in the gateway's order, not only the {LIST_STAMPS_DEFAULT_SHOWN} usable stamps with the most time left (default: false).",
+                            "description": (
+                                "List every stamp in the gateway's order, not "
+                                f"only the {LIST_STAMPS_DEFAULT_SHOWN} usable stamps "
+                                "with the most time left (default: false)."
+                            ),
                             "default": False,
                         },
                     },
@@ -2301,7 +2321,7 @@ def create_server() -> Server:
             ),
             Tool(
                 name="upload_data",
-                description="Upload data to the Swarm network using a valid postage stamp. Requires a stamp_id from purchase_stamp — confirm stamp is ready with check_stamp_health before uploading. Max 4KB per upload. Returns a 64-char hex reference hash — pass it to download_data to retrieve the content later.",
+                description="Upload data to the Swarm network using a usable postage stamp. Takes a usable stamp_id: one that list_stamps marks Usable, or, only if none is usable and the user approved the purchase, one from purchase_stamp. Confirm the stamp is ready with check_stamp_health before uploading. Max 4KB per upload. Returns the Swarm reference (64 hex characters): pass it to download_data to retrieve the content later, and as storage_ref to anchor_hash. The data hash that the chain tools take is the SHA-256 of the uploaded bytes, which this tool does not return.",
                 inputSchema={
                     "type": "object",
                     "properties": {
@@ -2312,7 +2332,7 @@ def create_server() -> Server:
                         },
                         "stamp_id": {
                             "type": "string",
-                            "description": "64-character hexadecimal batch ID of the postage stamp (without 0x prefix). Example: a1b2c3d4e5f6789abcdef0123456789abcdef0123456789abcdef0123456789a",
+                            "description": "64-character hexadecimal batch ID of a usable postage stamp (without 0x prefix): one that list_stamps marks Usable, or one from purchase_stamp if none is usable and the user approved. Example: a1b2c3d4e5f6789abcdef0123456789abcdef0123456789abcdef0123456789a",
                             "pattern": "^[a-fA-F0-9]{64}$",
                         },
                         "content_type": {
@@ -2348,7 +2368,7 @@ def create_server() -> Server:
             ),
             Tool(
                 name="download_data",
-                description="Download data from the Swarm network using a reference hash, retrieved through the gateway's Bee node. The reference can come from upload_data or any other Swarm upload. Returns the decoded content for text/JSON, or size and type metadata for binary data, plus a 'Reference check' line. The content is 'verified' only when it is at most 4096 bytes and its single-chunk Swarm address equals the reference. Otherwise the check says 'not checked' and why: references from upload_data most likely name a /bzz manifest, which this server cannot check; the content is larger than one chunk; or the reference is encrypted. Treat unchecked content as unverified. A not-found result says whether the gateway is connected to the Swarm network — do not re-upload when it is not.",
+                description="Download data from the Swarm network using a Swarm reference, retrieved through the gateway's Bee node. The reference can come from upload_data or any other Swarm upload. Returns the decoded content for text/JSON, or size and type metadata for binary data, plus the SHA-256 of the bytes (the data hash that the chain tools take) and a 'Reference check' line. The content is 'verified' only when it is at most 4096 bytes and its single-chunk Swarm address equals the reference. Otherwise the check says 'not checked' and why: references from upload_data most likely name a /bzz manifest, which this server cannot check; the content is larger than one chunk; or the reference is encrypted. Treat unchecked content as unverified. A not-found result says whether the gateway is connected to the Swarm network — do not re-upload when it is not.",
                 inputSchema={
                     "type": "object",
                     "properties": {
@@ -2418,13 +2438,17 @@ def create_server() -> Server:
                     Tool(
                         name="anchor_hash",
                         description=(
-                            "Register a hash on the blockchain, creating an "
+                            "Register a data hash on the blockchain, creating an "
                             "immutable provenance record with owner, timestamp, and "
-                            "data type. Without storage_ref, swarm_hash is usually "
-                            "the Swarm reference from upload_data. With storage_ref, "
-                            "swarm_hash is the content hash (SHA-256 of the data) "
-                            "and storage_ref is the Swarm reference; the two must "
-                            "differ. Costs gas — requires a funded "
+                            "data type. swarm_hash is the data hash: the SHA-256 of "
+                            "the data (64 hex). storage_ref is the Swarm reference "
+                            "that upload_data returned; the two must differ. "
+                            "Example: upload_data returns a Swarm reference; the "
+                            "data hash is the SHA-256 of the uploaded bytes (or the "
+                            "'SHA-256 of the original bytes' line of download_data, "
+                            "also for a notary-signed upload); then call "
+                            "anchor_hash(swarm_hash=<data hash>, storage_ref=<Swarm "
+                            "reference>). Costs gas — requires a funded "
                             "wallet (check with chain_balance). If the hash is "
                             "already registered to the expected owner (owner, or the "
                             "wallet), it returns the existing record without error. "
@@ -2443,11 +2467,9 @@ def create_server() -> Server:
                                 "swarm_hash": {
                                     "type": "string",
                                     "description": (
-                                        "64-character hexadecimal hash to anchor "
-                                        "on-chain (without 0x prefix). Without "
-                                        "storage_ref, usually the Swarm reference "
-                                        "from upload_data. With storage_ref, the "
-                                        "content hash (SHA-256 of the data); it must "
+                                        "The data hash to anchor on-chain: the "
+                                        "SHA-256 of the data, 64 hexadecimal "
+                                        "characters (without 0x prefix). It must "
                                         "differ from storage_ref."
                                     ),
                                     "pattern": "^[a-fA-F0-9]{64}$",
@@ -2479,10 +2501,10 @@ def create_server() -> Server:
                                 "storage_ref": {
                                     "type": "string",
                                     "description": (
-                                        "Optional 64-character hex storage reference "
-                                        "to link bidirectionally with swarm_hash: "
-                                        "the Swarm reference that upload_data "
-                                        "returned. Enables reverse lookup "
+                                        "Optional Swarm reference to link "
+                                        "bidirectionally with the data hash: the "
+                                        "64-character hex Swarm reference that "
+                                        "upload_data returned. Enables reverse lookup "
                                         "via lookup_by_storage_ref. Works with or "
                                         "without owner. Must differ from swarm_hash "
                                         "and must not be all zeros."
@@ -2495,13 +2517,13 @@ def create_server() -> Server:
                     ),
                     Tool(
                         name="verify_hash",
-                        description="Check whether a Swarm reference hash is registered on the blockchain. Returns verified status with basic provenance info (owner, timestamp, data type) if found. Pass expected_owner to fail when the record belongs to another address. Read-only — no gas or wallet key required.",
+                        description="Check whether a data hash (the SHA-256 of the data) is registered on the blockchain. Returns verified status with basic provenance info (owner, timestamp, data type) if found. Pass expected_owner to fail when the record belongs to another address. A record that an older workflow or the Swarm Provenance CLI anchored with a Swarm reference as its key can be checked by passing that Swarm reference. Read-only — no gas or wallet key required.",
                         inputSchema={
                             "type": "object",
                             "properties": {
                                 "swarm_hash": {
                                     "type": "string",
-                                    "description": "64-character hexadecimal Swarm reference hash to verify (without 0x prefix)",
+                                    "description": "The data hash to verify: the SHA-256 of the data, 64 hexadecimal characters (without 0x prefix)",
                                     "pattern": "^[a-fA-F0-9]{64}$",
                                 },
                                 "expected_owner": {
@@ -2515,13 +2537,13 @@ def create_server() -> Server:
                     ),
                     Tool(
                         name="get_provenance",
-                        description="Retrieve the full on-chain provenance record for a Swarm reference hash. Returns owner, registration timestamp, data type, status, transformations, and accessors. Read-only — no gas or wallet key required.",
+                        description="Retrieve the full on-chain provenance record for a data hash (the SHA-256 of the data). Returns owner, registration timestamp, data type, status, transformations, and accessors. A record that an older workflow or the Swarm Provenance CLI anchored with a Swarm reference as its key can be checked by passing that Swarm reference. Read-only — no gas or wallet key required.",
                         inputSchema={
                             "type": "object",
                             "properties": {
                                 "swarm_hash": {
                                     "type": "string",
-                                    "description": "64-character hexadecimal Swarm reference hash to look up (without 0x prefix)",
+                                    "description": "The data hash to look up: the SHA-256 of the data, 64 hexadecimal characters (without 0x prefix)",
                                     "pattern": "^[a-fA-F0-9]{64}$",
                                 },
                             },
@@ -2536,12 +2558,12 @@ def create_server() -> Server:
                             "properties": {
                                 "original_hash": {
                                     "type": "string",
-                                    "description": "64-character hex Swarm reference of the original data (must be already anchored)",
+                                    "description": "The data hash of the original data: its SHA-256, 64 hex characters (must be already anchored)",
                                     "pattern": "^[a-fA-F0-9]{64}$",
                                 },
                                 "new_hash": {
                                     "type": "string",
-                                    "description": "64-character hex Swarm reference of the transformed data",
+                                    "description": "The data hash of the transformed data: its SHA-256, 64 hex characters",
                                     "pattern": "^[a-fA-F0-9]{64}$",
                                 },
                                 "description": {
@@ -2560,7 +2582,7 @@ def create_server() -> Server:
                     ),
                     Tool(
                         name="record_merge_transform",
-                        description="Record an N-to-1 merge transformation on-chain, linking multiple source hashes to a single merged result. All source hashes must be already anchored. The new_hash must NOT be previously anchored — record_merge_transform registers it automatically. Costs gas. Requires contract v2 or later.",
+                        description="Record an N-to-1 merge transformation on-chain, linking multiple source data hashes to a single merged result. All source hashes must be already anchored. The new_hash must NOT be previously anchored — record_merge_transform registers it automatically. Costs gas. Requires contract v2 or later.",
                         inputSchema={
                             "type": "object",
                             "properties": {
@@ -2572,11 +2594,11 @@ def create_server() -> Server:
                                     },
                                     "minItems": 2,
                                     "maxItems": 50,
-                                    "description": "Array of 64-character hex Swarm reference hashes of the source data (2-50 items, all must be already anchored)",
+                                    "description": "Array of data hashes of the source data: the SHA-256 of each, 64 hex characters (2-50 items, all must be already anchored)",
                                 },
                                 "new_hash": {
                                     "type": "string",
-                                    "description": "64-character hex Swarm reference of the merged data",
+                                    "description": "The data hash of the merged data: its SHA-256, 64 hex characters",
                                     "pattern": "^[a-fA-F0-9]{64}$",
                                 },
                                 "description": {
@@ -2600,13 +2622,13 @@ def create_server() -> Server:
                     ),
                     Tool(
                         name="get_provenance_chain",
-                        description="Follow the transformation lineage for a Swarm hash. Walks both directions — from any node it finds parents (originals) and children (derived versions). Can be called on a leaf, middle, or root hash. Each node lists its parent hashes, and each edge is shown as 'parent_hash -> child_hash'. If a node could not be read, max_depth stopped the walk, or the event index could not be built (links then come from per-node queries that cover only recent blocks and no merges), the output starts with an INCOMPLETE banner that names those hashes, gives the reason and ends with a Retry line. Read-only, no gas or wallet key required.",
+                        description="Follow the transformation lineage for a data hash (the SHA-256 of the data). Walks both directions — from any node it finds parents (originals) and children (derived versions). Can be called on a leaf, middle, or root hash. Each node lists its parent hashes, and each edge is shown as 'parent_hash -> child_hash'. If a node could not be read, max_depth stopped the walk, or the event index could not be built (links then come from per-node queries that cover only recent blocks and no merges), the output starts with an INCOMPLETE banner that names those hashes, gives the reason and ends with a Retry line. A record that an older workflow or the Swarm Provenance CLI anchored with a Swarm reference as its key can be checked by passing that Swarm reference. Read-only, no gas or wallet key required.",
                         inputSchema={
                             "type": "object",
                             "properties": {
                                 "swarm_hash": {
                                     "type": "string",
-                                    "description": "64-character hex Swarm reference hash to trace lineage for (without 0x prefix)",
+                                    "description": "The data hash to trace lineage for: the SHA-256 of the data, 64 hex characters (without 0x prefix)",
                                     "pattern": "^[a-fA-F0-9]{64}$",
                                 },
                                 "max_depth": {
@@ -2622,18 +2644,18 @@ def create_server() -> Server:
                     ),
                     Tool(
                         name="set_storage_ref",
-                        description="Attach a Swarm storage reference to an existing on-chain record. Set-once: cannot be changed after first write. Owner-only. Use this after record_transform to link the transformed data's storage location. Costs gas.",
+                        description="Attach a Swarm reference to an existing on-chain record, keyed by its data hash. Set-once: cannot be changed after first write. Owner-only. Use this after record_transform to link the transformed data's storage location. Costs gas.",
                         inputSchema={
                             "type": "object",
                             "properties": {
                                 "data_hash": {
                                     "type": "string",
-                                    "description": "64-character hex data hash of the existing on-chain record (without 0x prefix)",
+                                    "description": "The data hash of the existing on-chain record: the SHA-256 of the data, 64 hex characters (without 0x prefix)",
                                     "pattern": "^[a-fA-F0-9]{64}$",
                                 },
                                 "storage_ref": {
                                     "type": "string",
-                                    "description": "64-character hex storage reference to link (e.g. Swarm reference hash, without 0x prefix)",
+                                    "description": "The Swarm reference to link: the 64-character hex reference that upload_data returned (without 0x prefix)",
                                     "pattern": "^[a-fA-F0-9]{64}$",
                                 },
                             },
@@ -2642,13 +2664,13 @@ def create_server() -> Server:
                     ),
                     Tool(
                         name="lookup_by_storage_ref",
-                        description="Reverse lookup: find the on-chain provenance record by its Swarm storage reference. Returns the linked data hash and full provenance record if found. Read-only — no gas or wallet key required.",
+                        description="Reverse lookup: find the on-chain provenance record by its Swarm reference (the storage_ref linked to it). Returns the linked data hash and full provenance record if found. Read-only — no gas or wallet key required.",
                         inputSchema={
                             "type": "object",
                             "properties": {
                                 "storage_ref": {
                                     "type": "string",
-                                    "description": "64-character hex storage reference to look up (e.g. Swarm reference hash, without 0x prefix)",
+                                    "description": "The Swarm reference to look up: 64 hexadecimal characters (without 0x prefix)",
                                     "pattern": "^[a-fA-F0-9]{64}$",
                                 },
                             },
@@ -2836,15 +2858,17 @@ def create_server() -> Server:
                                 f"Content-Type: {content_type}\n\n"
                                 f"Follow these steps:\n"
                                 f"1. Call health_check to verify the gateway is reachable\n"
-                                f"2. Call purchase_stamp (size 'small' for small data) to get a stamp, "
-                                f"or reuse a stamp that list_stamps marks 'Usable' (this server "
-                                f"cannot upload to 'owned' or 'pool' stamps).\n"
+                                f"2. Call list_stamps and use a stamp it marks 'Usable' "
+                                f"(this server cannot upload to 'owned' or 'pool' "
+                                f"stamps). Only if none is usable or pending, and only "
+                                f"after the user approves, call purchase_stamp (size "
+                                f"'small' for small data).\n"
                                 f"3. Poll check_stamp_health every 15 seconds until ready (up to 2 minutes)\n"
                                 f"4. Call upload_data with the data and your stamp_id\n"
                                 f"5. Call download_data with the returned reference and check that the content "
                                 f"is the data you uploaded. Its 'Reference check' line usually says 'not checked' "
                                 f"for upload_data references, because they most likely name a /bzz manifest\n"
-                                f"6. Report the reference hash — this is the permanent Swarm address"
+                                f"6. Report the Swarm reference — this is the permanent Swarm address"
                             ),
                         ),
                     )
@@ -2852,7 +2876,7 @@ def create_server() -> Server:
             )
 
         elif name == "provenance-verify":
-            reference = args.get("reference", "<reference hash>")
+            reference = args.get("reference", "<Swarm reference>")
             return GetPromptResult(
                 description="Inspect existing provenance data from Swarm",
                 messages=[
@@ -2864,7 +2888,7 @@ def create_server() -> Server:
                                 f"Inspect this provenance data from Swarm:\n\n"
                                 f"Reference: {reference}\n\n"
                                 f"Steps:\n"
-                                f"1. Call download_data with the reference hash\n"
+                                f"1. Call download_data with the Swarm reference\n"
                                 f"2. Read the 'Reference check' line. 'verified' means the bytes are "
                                 f"the single Swarm chunk the reference names. 'not checked' means "
                                 f"nothing proves the bytes belong to the reference; give the reason. "
@@ -2896,10 +2920,10 @@ def create_server() -> Server:
                                 "2. For stamps this server can use, check if usable, utilization, and TTL\n"
                                 "3. Call check_stamp_health on any stamp that looks concerning\n"
                                 "4. Recommend actions:\n"
-                                "   - Stamps with high utilization → purchase a new one\n"
+                                "   - Stamps with high utilization → purchase a new one, after the user's approval\n"
                                 "   - Stamps with low TTL → extend_stamp to add time\n"
                                 "   - Stamps marked 'Not usable yet' → poll check_stamp_health; do not buy another while they propagate\n"
-                                "   - No usable stamps and none pending → purchase_stamp\n"
+                                "   - No usable stamps and none pending → purchase_stamp, after the user's approval\n"
                                 "   - The stamp list is unknown or incomplete, or a "
                                 "stamp has an access mode the gateway does not "
                                 "document → do not buy; follow _next\n"
@@ -2920,31 +2944,38 @@ def create_server() -> Server:
                 f"Steps:\n"
                 f"1. Call health_check — verify gateway and chain connectivity\n"
                 f"2. Call chain_balance — confirm wallet has ETH for gas\n"
-                f"3. Call purchase_stamp (size 'small' for small data) to get a stamp, "
-                f"or reuse a stamp that list_stamps marks 'Usable' (this server "
-                f"cannot upload to 'owned' or 'pool' stamps).\n"
+                f"3. Call list_stamps and use a stamp it marks 'Usable' (this server "
+                f"cannot upload to 'owned' or 'pool' stamps). Only if none is usable "
+                f"or pending, and only after the user approves, call purchase_stamp "
+                f"(size 'small' for small data).\n"
                 f"4. Poll check_stamp_health every 15 seconds until can_upload is true (up to 2 minutes)\n"
-                f"5. Call upload_data with the data and your stamp_id — save the reference hash\n"
-                f"6. Call anchor_hash with the reference hash to register it on-chain. "
-                f"Do not pass the same reference as storage_ref: storage_ref must "
-                f"differ from swarm_hash. To link a storage reference, anchor the "
-                f"SHA-256 of the data as swarm_hash and pass the reference from "
-                f"step 5 as storage_ref.\n"
-                f"7. Call verify_hash to confirm the on-chain registration succeeded"
+                f"5. Call upload_data with the data and your stamp_id — save the Swarm reference it returns\n"
+                f"6. Take the data hash: the SHA-256 of the uploaded bytes, or the "
+                f"'SHA-256 of the original bytes' line of download_data on the Swarm "
+                f"reference (use that line for a notary-signed upload)\n"
+                f"7. After the user's approval, call anchor_hash(swarm_hash="
+                f"<data hash>, storage_ref=<Swarm reference>). The two values "
+                f"must differ.\n"
+                f"8. Call verify_hash with the data hash, and lookup_by_storage_ref "
+                f"with the Swarm reference, to confirm the on-chain registration "
+                f"succeeded"
             )
 
             if transform_desc:
                 steps += (
                     f"\n\nNow record a transformation ({transform_desc}):\n"
-                    f"8. Call upload_data with the transformed data — save the new reference hash\n"
-                    f"9. CRITICAL: Do NOT call anchor_hash on the new hash. "
+                    f"9. Call upload_data with the transformed data, save its "
+                    f"Swarm reference, and take its data hash as in step 6\n"
+                    f"10. CRITICAL: Do NOT call anchor_hash on the new hash. "
                     f"record_transform registers it automatically.\n"
-                    f"10. Call record_transform with original_hash (from step 5), "
-                    f'new_hash (from step 8), and description: "{transform_desc}"\n'
-                    f"11. set_storage_ref does not apply here: the new hash is the "
-                    f"Swarm reference itself, and a storage reference must differ "
-                    f"from the hash it is linked to\n"
-                    f"12. Call get_provenance_chain on the original hash to verify the lineage. "
+                    f"11. After the user's approval, call record_transform with "
+                    f"original_hash (the data hash from step 6), new_hash (the data "
+                    f'hash from step 9), and description: "{transform_desc}"\n'
+                    f"12. After the user's approval, call set_storage_ref("
+                    f"data_hash=<new data hash>, storage_ref=<Swarm reference "
+                    f"from step 9>)\n"
+                    f"13. Call get_provenance_chain on the original data hash to "
+                    f"verify the lineage. "
                     f"If the output starts with INCOMPLETE, the lineage is partial: "
                     f"follow its Retry line before you rely on it"
                 )
@@ -4669,7 +4700,8 @@ async def handle_check_stamp_health(arguments: Dict[str, Any]) -> CallToolResult
             elif _is_plain_int(status.get("batchTTL")):
                 response_text += f"   TTL: {_gw(status['batchTTL'], 40)}\n"
             if _is_text(status.get("expectedExpiration")):
-                response_text += f"   Expires: {_expiry_text(status['expectedExpiration'])}\n"
+                expires = _expiry_text(status["expectedExpiration"])
+                response_text += f"   Expires: {expires}\n"
 
         # Propagation timing (from gateway, when available)
         propagation_status = result.get("propagationStatus")
@@ -5062,7 +5094,7 @@ def _check_anchor_inputs(
 
 
 async def handle_anchor_hash(arguments: Dict[str, Any]) -> CallToolResult:
-    """Handle anchor_hash requests — register a Swarm hash on-chain."""
+    """Handle anchor_hash requests — register a data hash on-chain."""
     if not CHAIN_AVAILABLE:
         return CallToolResult(
             content=[
@@ -5142,7 +5174,7 @@ async def handle_anchor_hash(arguments: Dict[str, Any]) -> CallToolResult:
             )
 
         response_text = f"⛓️  Hash anchored on-chain\n\n"
-        response_text += f"   Swarm Hash: {result.swarm_hash}\n"
+        response_text += f"   Data Hash: {result.swarm_hash}\n"
         response_text += f"   Data Type: {result.data_type}\n"
         response_text += f"   Owner: {result.owner}\n"
         if result.storage_ref:
@@ -5214,7 +5246,7 @@ async def handle_anchor_hash(arguments: Dict[str, Any]) -> CallToolResult:
 
             if not _owner_matches(e.owner, expected_owner):
                 msg = "Hash already registered on-chain by a different owner\n\n"
-                msg += f"   Swarm Hash: {clean_hash}\n"
+                msg += f"   Data Hash: {clean_hash}\n"
                 msg += f"   Record owner: {_chain_address(e.owner)}\n"
                 msg += f"   Expected owner: {_chain_address(expected_owner)}\n"
                 msg += f"   Registered: {timestamp_str}\n"
@@ -5246,7 +5278,7 @@ async def handle_anchor_hash(arguments: Dict[str, Any]) -> CallToolResult:
                     "Hash already registered on-chain, but the storage "
                     "reference was not linked\n\n"
                 )
-                msg += f"   Swarm Hash: {clean_hash}\n"
+                msg += f"   Data Hash: {clean_hash}\n"
                 msg += f"   Owner: {_chain_address(e.owner)}\n"
                 msg += f"   Requested storage ref: {storage_ref}\n"
                 msg += (
@@ -5283,7 +5315,7 @@ async def handle_anchor_hash(arguments: Dict[str, Any]) -> CallToolResult:
             # (tests/fixtures/anchor_hash_golden_167.json). Add lines only
             # under "if owner and storage_ref".
             response_text = f"⛓️  Hash already registered on-chain\n\n"
-            response_text += f"   Swarm Hash: {clean_hash}\n"
+            response_text += f"   Data Hash: {clean_hash}\n"
             response_text += f"   Owner: {_chain_address(e.owner)}\n"
             if owner and storage_ref:
                 # The record links the requested ref (checked above). The
@@ -5377,7 +5409,7 @@ async def handle_anchor_hash(arguments: Dict[str, Any]) -> CallToolResult:
 
 
 async def handle_verify_hash(arguments: Dict[str, Any]) -> CallToolResult:
-    """Handle verify_hash requests — check if a Swarm hash is registered on-chain.
+    """Handle verify_hash requests — check if a data hash is registered on-chain.
 
     Read-only: works without PROVENANCE_WALLET_KEY via a read-only
     ChainClient (no signing needed), with the same RPC failover.
@@ -5423,7 +5455,7 @@ async def handle_verify_hash(arguments: Dict[str, Any]) -> CallToolResult:
 
             if expected_owner and not _owner_matches(record.owner, expected_owner):
                 msg = "Owner mismatch: the hash is registered to a different owner\n\n"
-                msg += f"   Swarm Hash: {clean_hash}\n"
+                msg += f"   Data Hash: {clean_hash}\n"
                 msg += f"   Record owner: {_chain_address(record.owner)}\n"
                 msg += f"   Expected owner: {expected_owner}\n"
                 msg += f"   Registered: {timestamp_str}\n"
@@ -5442,7 +5474,7 @@ async def handle_verify_hash(arguments: Dict[str, Any]) -> CallToolResult:
                 )
 
             response_text = f"⛓️  Verified — hash IS registered on-chain\n\n"
-            response_text += f"   Swarm Hash: {clean_hash}\n"
+            response_text += f"   Data Hash: {clean_hash}\n"
             response_text += f"   Owner: {_chain_address(record.owner)}\n"
             if expected_owner:
                 response_text += "   Expected owner: matches\n"
@@ -5457,7 +5489,7 @@ async def handle_verify_hash(arguments: Dict[str, Any]) -> CallToolResult:
             )
         else:
             response_text = f"⛓️  Not found — hash is NOT registered on-chain\n\n"
-            response_text += f"   Swarm Hash: {clean_hash}"
+            response_text += f"   Data Hash: {clean_hash}"
             response_text += _format_hints(
                 "anchor_hash", ["upload_data", "health_check"]
             )
@@ -5535,7 +5567,7 @@ async def handle_get_provenance(arguments: Dict[str, Any]) -> CallToolResult:
         status_text = _chain_status_label(status_labels, record.status.value)
 
         response_text = f"⛓️  Provenance Record\n\n"
-        response_text += f"   Swarm Hash: {clean_hash}\n"
+        response_text += f"   Data Hash: {clean_hash}\n"
         response_text += f"   Owner: {_chain_address(record.owner)}\n"
         response_text += f"   Registered: {timestamp_str}\n"
         response_text += f"   Data Type: {quote(record.data_type)}\n"
@@ -5584,7 +5616,7 @@ async def handle_get_provenance(arguments: Dict[str, Any]) -> CallToolResult:
             # Intentionally NOT isError — "not found" is a valid query result,
             # not a failure. Guide the agent toward anchor_hash instead.
             response_text = f"⛓️  Not found — hash is NOT registered on-chain\n\n"
-            response_text += f"   Swarm Hash: {clean_hash}"
+            response_text += f"   Data Hash: {clean_hash}"
             response_text += _format_hints(
                 "anchor_hash", ["upload_data", "health_check"]
             )
@@ -5613,7 +5645,7 @@ async def handle_record_transform(arguments: Dict[str, Any]) -> CallToolResult:
     """Handle record_transform requests — record a data transformation on-chain.
 
     Write operation: requires PROVENANCE_WALLET_KEY and gas. Links an original
-    Swarm hash to a transformed version, creating verifiable data lineage.
+    data hash to a transformed version, creating verifiable data lineage.
     Optionally restricts the original data after transformation.
     """
     if not CHAIN_AVAILABLE:
@@ -6152,7 +6184,7 @@ async def handle_get_provenance_chain(arguments: Dict[str, Any]) -> CallToolResu
 
         if not chain_records:
             response_text = f"⛓️  No provenance chain found\n\n"
-            response_text += f"   Swarm Hash: {clean_hash}\n"
+            response_text += f"   Data Hash: {clean_hash}\n"
             response_text += f"   The hash is not registered on-chain."
             response_text += _format_hints(
                 "anchor_hash", ["upload_data", "health_check"]

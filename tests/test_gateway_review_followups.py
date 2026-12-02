@@ -200,7 +200,8 @@ class TestMoreUnknownOutcomes:
             )
         text = result.content[0].text
         assert (
-            "Before this call the stamp had expiry 2026-10-08T11:02:00Z, TTL 93165s" in text
+            "Before this call the stamp had expiry 2026-10-08T11:02:00Z, TTL 93165s"
+            in text
         )
         assert "about 48h later" in text
         gw.get_stamp_details.assert_called_once_with(TEST_STAMP_ID)

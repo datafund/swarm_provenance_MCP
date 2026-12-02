@@ -48,7 +48,15 @@ Follow these rules in every session:
 
 You need Python 3.10 or later, or Docker. The [README](../../README.md#installation) has the details.
 
-From source:
+The package is on PyPI as `swarm-provenance-mcp` (since v0.3.0). Run it with [uv](https://docs.astral.sh/uv/), without a separate install step:
+
+```bash
+uvx swarm-provenance-mcp
+```
+
+Or install it with `pip install swarm-provenance-mcp`. [Connect](#connect) shows the client configuration.
+
+From source, as an alternative (the default branch, `main`, is the latest release):
 
 ```bash
 git clone https://github.com/datafund/swarm_provenance_MCP.git
@@ -58,7 +66,13 @@ source venv/bin/activate
 pip install -e .
 ```
 
-The default branch, `main`, is the latest release (tag v0.3.0), also published on PyPI as `swarm-provenance-mcp` (`uvx swarm-provenance-mcp` or `pip install swarm-provenance-mcp`).
+### Network access
+
+The server needs outbound HTTPS. If it runs in a sandbox with an egress allowlist, allow these hosts, or calls fail with connection errors:
+
+- The gateway: `provenance-gateway.datafund.io` by default, or the host in `SWARM_GATEWAY_URL`.
+- With `CHAIN_ENABLED=true` on `base-sepolia` (the default): the RPC `sepolia.base.org` and its fallbacks `base-sepolia-rpc.publicnode.com`, `base-sepolia.drpc.org` and `base-sepolia.gateway.tenderly.co`. The server tries them in that order. With `CHAIN_NAME=base`: `mainnet.base.org`, `base-rpc.publicnode.com` and `base.drpc.org`. `CHAIN_RPC_URL` and `CHAIN_RPC_URLS` replace these hosts.
+- `uvx` also needs access to PyPI the first time it runs the package.
 
 With Docker (the image is on GitHub Container Registry only, so keep the `ghcr.io/` prefix; `latest` is built from `main`):
 
@@ -72,9 +86,11 @@ The server reads environment variables first, then an env file. The env file is 
 
 ```bash
 mkdir -p ~/.config/swarm-provenance-mcp
-cp .env.example ~/.config/swarm-provenance-mcp/.env
+touch ~/.config/swarm-provenance-mcp/.env
 chmod 600 ~/.config/swarm-provenance-mcp/.env
 ```
+
+The server runs with defaults and an empty file. From a source install, you can copy `.env.example` from the repository to that path instead.
 
 | Variable | Purpose | Default |
 |----------|---------|---------|
@@ -93,7 +109,7 @@ chmod 600 ~/.config/swarm-provenance-mcp/.env
 
 "Mainnet" means any chain ID other than 84532, 11155111, 31337 or 1337. The README lists the other variables (RPC URLs, contract, gas limit) under [Configuration](../../README.md#configuration).
 
-For read-only verification, set `CHAIN_ENABLED=true` in that file (it is `false` in `.env.example`):
+For read-only verification, set `CHAIN_ENABLED=true` in that file (the default is `false`):
 
 ```bash
 CHAIN_ENABLED=true
@@ -115,6 +131,19 @@ Ask the user to edit the file. Do not read the key or write it yourself. The REA
 ## Connect
 
 Add the server to the `mcpServers` block of your MCP client's configuration.
+
+With uvx (recommended):
+
+```json
+{
+  "mcpServers": {
+    "swarm-provenance": {
+      "command": "uvx",
+      "args": ["swarm-provenance-mcp"]
+    }
+  }
+}
+```
 
 From source (macOS or Linux; `run.sh` starts the server from the repository's venv):
 
@@ -177,15 +206,15 @@ Call `list_stamps` and use a stamp with Status `Usable`. Buy a stamp with `purch
 
 ## Step 3: anchor within the budget
 
-With `CHAIN_ENABLED=true`, a funded wallet and the caps set, call `chain_balance`, then `anchor_hash`. Get the user's approval before you call `anchor_hash`; on mainnet, follow the quote flow (see [Spending rules](#spending-rules)). `provenance://skills` explains which hash goes in `swarm_hash` and which in `storage_ref`.
+With `CHAIN_ENABLED=true`, a funded wallet and the caps set, call `chain_balance`, then `anchor_hash`. Get the user's approval before you call `anchor_hash`; on mainnet, follow the quote flow (see [Spending rules](#spending-rules)). Pass the data hash (the SHA-256 of the data) as `swarm_hash` and the Swarm reference that `upload_data` returned as `storage_ref`: `anchor_hash(swarm_hash=<data hash>, storage_ref=<Swarm reference>)`. `upload_data` does not return the data hash; `download_data` prints it as `SHA-256 of the original bytes`. `provenance://skills` has a worked example.
 
 ## Lineage
 
-Lineage records link a new data hash to its parents on-chain: a transformation links one original to one new hash, and a merge links 2 to 50 sources to one new hash. All three tools are in v0.2.0 and on `development`:
+Lineage records link a new data hash (the SHA-256 of the new data) to its parents on-chain: a transformation links one original to one new hash, and a merge links 2 to 50 sources to one new hash. All three tools are in v0.2.0 and on `development`:
 
 - `record_transform` writes a transformation (`original_hash`, `new_hash`, `description`). The original must be anchored, owned by the wallet and `ACTIVE`. `restrict_original: true` also sets the original's status to restricted and sends a second transaction. This server has no tool to undo it; the owner wallet (or a contract operator) can change the status back with a direct contract call (`setDataStatus`, or `operatorSetDataStatus` for an operator). Treat it as permanent unless the user plans that call. While the original is RESTRICTED, a further `record_transform` or `record_merge_transform` that uses it reverts ("Data is not active" or "Source data is not active") until the owner sets it back to ACTIVE.
 - `record_merge_transform` writes a merge (`source_hashes`, `new_hash`, `description`, `new_data_type`). Every source must be anchored, owned by the wallet and `ACTIVE`. It needs contract v2 or later; the default `base-sepolia` contract (v4) has it. Use contract v3 or v4 with this server, because the tools that read a record do not work on v1 and v2 (see Contract versions in the README).
-- `get_provenance_chain` reads the lineage in both directions from any hash, up to `max_depth`. It needs no wallet and no gas. From v0.3.0, each node lists its `Parents:`, and a partial result starts with `INCOMPLETE` and a `Retry:` line: do not report a partial result as the full lineage.
+- `get_provenance_chain` reads the lineage in both directions from any data hash, up to `max_depth`. It needs no wallet and no gas. From v0.3.0, each node lists its `Parents:`, and a partial result starts with `INCOMPLETE` and a `Retry:` line: do not report a partial result as the full lineage.
 
 Both `record_transform` and `record_merge_transform` register `new_hash` themselves, and the contract refuses a `new_hash` that is already registered, so do not call `anchor_hash` on it first; give each a `description` of 1 to 256 characters, because the tool schema marks it optional but the contract refuses an empty one and counts UTF-8 bytes, so text with non-ASCII characters must be shorter.
 

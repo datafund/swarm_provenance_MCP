@@ -70,7 +70,7 @@ When `restrict_original=true` is passed to `record_transform`, the original data
 
 ### 7. Storage references are set-once
 
-When a storage reference is attached to a data hash (via `anchor_hash` with `storage_ref` or `set_storage_ref`), it **cannot be changed or removed**. This creates an immutable bidirectional link between the content hash and its storage location. Verify the reference is correct before setting it.
+When a storage reference is attached to a data hash (via `anchor_hash` with `storage_ref` or `set_storage_ref`), it **cannot be changed or removed**. This creates an immutable bidirectional link between the data hash and its Swarm reference. Verify the reference is correct before setting it.
 
 ### 8. Get the user's approval before anything is spent
 
@@ -94,6 +94,15 @@ A `quote_id` works once, for 10 minutes, only for the same tool and arguments, a
 
 ## Workflows
 
+### Two hashes
+
+The tools use two different 64-character hex values. Do not mix them up.
+
+- **Data hash**: the SHA-256 of the data. It is the key of an on-chain record. `anchor_hash` registers it (the parameter is named `swarm_hash`, but it takes the data hash), and `verify_hash`, `get_provenance`, `get_provenance_chain`, `record_transform`, `record_merge_transform` and `set_storage_ref` (`data_hash`) take it.
+- **Swarm reference**: the Swarm address that `upload_data` returns (128 characters when encrypted). `download_data` takes it, and so do `storage_ref` in `anchor_hash` and `set_storage_ref`, and `lookup_by_storage_ref`. A `storage_ref` must be 64 characters.
+
+Worked example: `upload_data` returns a Swarm reference. The data hash is the SHA-256 of the bytes you uploaded (the UTF-8 bytes of `data`). `upload_data` does not return it: compute it, or call `download_data` on the Swarm reference and use its `SHA-256 of the original bytes` line. For a notary-signed upload, use that line, because the stored bytes are the signed document. Then call `anchor_hash(swarm_hash=<data hash>, storage_ref=<Swarm reference>)`. The SDK and the dataprovenance app anchor the same way. A record that an older workflow or the Swarm Provenance CLI's `chain anchor` anchored with a Swarm reference as its key can be checked by passing that Swarm reference to `verify_hash`, `get_provenance` or `get_provenance_chain`.
+
 ### A: Store and Anchor (Basic Provenance)
 
 Register data on Swarm with an on-chain ownership record that these tools cannot edit.
@@ -101,26 +110,32 @@ Register data on Swarm with an on-chain ownership record that these tools cannot
 ```
 1. health_check              → verify gateway + chain connectivity
 2. chain_balance              → confirm wallet has ETH for gas
-3. list_stamps                → use a stamp with Status "Usable" if there is one
+3. list_stamps                → use a stamp with Status "Usable" if there is one (it shows the 5
+                                usable stamps with the most time left; all=true lists every stamp)
 4. purchase_stamp             → get a stamp for Swarm storage (check propagationStatus in response)
                                 (only if list_stamps has no usable stamp; get the user's approval first)
 5. check_stamp_health         → poll until can_upload: true (uses propagationStatus + estimatedReadyAt)
-6. upload_data                → store data, receive reference hash
-7. anchor_hash(swarm_hash)    → register hash on-chain (quote flow)
-8. verify_hash(swarm_hash)    → confirm registration succeeded
+6. upload_data                → store data, receive the Swarm reference
+7. take the data hash         → SHA-256 of the uploaded bytes (see Two hashes)
+8. anchor_hash(               → register the data hash on-chain with the
+     swarm_hash=<data hash>,    Swarm reference linked (quote flow)
+     storage_ref=<Swarm reference>)
+9. verify_hash(<data hash>)   → confirm registration succeeded
 ```
 
 ### B: Record a Transformation
 
 Link transformed data to its original, creating verifiable lineage.
 
-**Prerequisite:** The original hash must already be anchored (Workflow A).
+**Prerequisite:** The original data hash must already be anchored (Workflow A).
 
 ```
-1. upload_data                → upload the transformed data, get new_hash
-2. record_transform           → link original_hash → new_hash with description (quote flow)
+1. upload_data                → upload the transformed data, get its Swarm reference
+2. take the data hash         → SHA-256 of the transformed data: this is new_hash
+3. record_transform           → link original_hash → new_hash with description (quote flow)
    (original_hash, new_hash, description)
-3. get_provenance_chain       → verify the lineage is recorded correctly
+4. set_storage_ref            → link new_hash to its Swarm reference (quote flow; see Workflow F)
+5. get_provenance_chain       → verify the lineage is recorded correctly
 ```
 
 **Remember:** Do NOT call `anchor_hash` on `new_hash` — `record_transform` handles registration.
@@ -131,21 +146,22 @@ Chain multiple transformations (e.g., raw → cleaned → anonymized → aggrega
 
 ```
 1. Anchor the root data       → Workflow A for the original dataset
-2. Transform step 1           → upload cleaned data, record_transform(original, cleaned, "Cleaned")
+2. Transform step 1           → upload cleaned data, record_transform(original, cleaned, "Cleaned"),
+                                 each argument the data hash of that version
 3. Transform step 2           → upload anonymized data, record_transform(cleaned, anonymized, "Anonymized PII")
 4. Transform step 3           → upload aggregated data, record_transform(anonymized, aggregated, "Aggregated by region")
 5. get_provenance_chain       → verify the full lineage tree
 ```
 
-Each `record_transform` is a separate chain write with its own quote flow. Each step's `new_hash` becomes the next step's `original_hash`. The auto-registration in `record_transform` ensures each intermediate hash is properly linked.
+Each `record_transform` is a separate chain write with its own quote flow. Each step's `new_hash` (a data hash) becomes the next step's `original_hash`. The auto-registration in `record_transform` ensures each intermediate hash is properly linked.
 
 ### D: Merge Multiple Sources
 
 Combine multiple datasets into one with verifiable provenance linking all sources. Use contract v3 or v4 for this workflow. `record_merge_transform` itself needs contract v2 or later, but steps 1 and 4 use `anchor_hash` and `get_provenance_chain`, which need v3 or v4.
 
 ```
-1. Anchor all source datasets    → Workflow A for each source hash
-2. Upload merged data            → upload_data with the combined result
+1. Anchor all source datasets    → Workflow A for each source data hash
+2. Upload merged data            → upload_data with the combined result; its SHA-256 is merged_hash
 3. record_merge_transform        → link [source_1, source_2, ...] → merged_hash (quote flow)
    (source_hashes, new_hash, description, new_data_type)
 4. get_provenance_chain          → verify merge is recorded (all sources linked to merged)
@@ -155,9 +171,9 @@ Combine multiple datasets into one with verifiable provenance linking all source
 
 ### E: Store and Anchor with Storage Reference
 
-Register data on Swarm and link both the content hash and Swarm reference on-chain for bidirectional lookup.
+Register data on Swarm and link both the data hash and the Swarm reference on-chain for bidirectional lookup. This is Workflow A with the reverse lookup checked.
 
-The two values are different hashes. `swarm_hash` is the content hash you anchor: the SHA-256 of the data. The SDK anchors such a content hash; the CLI's `chain anchor` takes a Swarm reference hash and accepts `--storage-ref` for a linked reference. Compute the SHA-256 yourself; `upload_data` does not return it. `storage_ref` is the Swarm reference that `upload_data` returns. It must differ from `swarm_hash`: `anchor_hash` refuses a `storage_ref` equal to `swarm_hash`, and so does the contract.
+The two values are different hashes (see [Two hashes](#two-hashes)). `swarm_hash` is the data hash you anchor: the SHA-256 of the data. The SDK anchors such a data hash; the CLI's `chain anchor` takes a Swarm reference as its key and accepts `--storage-ref` for a linked reference. `upload_data` does not return the data hash. `storage_ref` is the Swarm reference that `upload_data` returns. It must differ from `swarm_hash`: `anchor_hash` refuses a `storage_ref` equal to `swarm_hash`, and so does the contract.
 
 ```
 1. health_check              → verify gateway + chain connectivity
@@ -166,22 +182,23 @@ The two values are different hashes. `swarm_hash` is the content hash you anchor
 4. purchase_stamp             → get a stamp for Swarm storage
                                 (only if list_stamps has no usable stamp; get the user's approval first)
 5. check_stamp_health         → poll until can_upload: true
-6. upload_data                → store data, receive Swarm reference hash
-7. anchor_hash(               → register the content hash on-chain with the
-     swarm_hash=<sha256>,       Swarm reference linked
-     storage_ref=<swarm_ref>)   (quote flow)
+6. upload_data                → store data, receive the Swarm reference
+7. anchor_hash(               → register the data hash on-chain with the
+     swarm_hash=<data hash>,    Swarm reference linked
+     storage_ref=<Swarm reference>)   (quote flow)
 8. lookup_by_storage_ref      → verify reverse lookup works
 ```
 
 ### F: Link Storage Reference After Transformation
 
-After recording a transformation, upload the transformed data to Swarm and link the storage location. Here `new_hash` is the content hash (SHA-256) of the transformed data, so it differs from its Swarm reference. If `new_hash` is the Swarm reference itself, skip `set_storage_ref`: a storage reference must differ from the hash it is linked to.
+After recording a transformation, link the transformed data's Swarm reference to its record. `new_hash` is the data hash (SHA-256) of the transformed data, so it differs from its Swarm reference.
 
 ```
 1. record_transform           → link original_hash → new_hash (new_hash auto-registered; quote flow)
-2. upload_data                → upload the transformed data to Swarm, get Swarm ref
+2. upload_data                → upload the transformed data to Swarm, get its Swarm reference
+                                (skip if Workflow B already uploaded it)
 3. set_storage_ref            → permanently link new_hash to its Swarm reference (quote flow)
-   (data_hash=new_hash, storage_ref=<swarm_ref>)
+   (data_hash=new_hash, storage_ref=<Swarm reference>)
 4. lookup_by_storage_ref      → verify the link works
 ```
 
@@ -192,11 +209,12 @@ After recording a transformation, upload the transformed data to Swarm and link 
 Inspect provenance records without a wallet.
 
 ```
-1. verify_hash(swarm_hash, expected_owner?) → check if hash is registered, get basic info; fails if expected_owner differs
-2. get_provenance(swarm_hash)     → full record: owner, timestamp, status, storage ref, transformations
-3. lookup_by_storage_ref(ref)     → reverse lookup by Swarm reference
-4. get_provenance_chain(hash)     → follow transformation lineage tree
-5. download_data(reference)       → retrieve the actual data from Swarm; read its "Reference check" line
+1. verify_hash(<data hash>, expected_owner?) → check if the data hash is registered, get basic info; fails if expected_owner differs
+2. get_provenance(<data hash>)    → full record: owner, timestamp, status, storage ref, transformations
+3. lookup_by_storage_ref(<Swarm reference>) → reverse lookup: the linked data hash and record
+4. get_provenance_chain(<data hash>) → follow transformation lineage tree
+5. download_data(<Swarm reference>) → retrieve the actual data from Swarm; read its "Reference check" line,
+                                      and compare its SHA-256 with the data hash
 ```
 
 `download_data` reports content as verified only when it is at most 4096 bytes and its single-chunk Swarm address equals the reference. A reference from `upload_data` most likely names a `/bzz` manifest, so its check usually says "not checked": nothing proves the bytes belong to the reference. Following manifests needs a raw chunk endpoint on the gateway (datafund/swarm_connect#499).
@@ -316,10 +334,11 @@ If the output starts with `INCOMPLETE`, the lineage is partial. Do not treat it 
 
 | Term | Definition |
 |------|-----------|
-| **Swarm hash** | 64-character hex content address returned by `upload_data` |
+| **Data hash** | The SHA-256 of the data, 64 hex characters. The key of an on-chain record: `swarm_hash` in `anchor_hash`, `verify_hash`, `get_provenance` and `get_provenance_chain`, the hashes in `record_transform` and `record_merge_transform`, and `data_hash` in `set_storage_ref` |
+| **Swarm reference** | The Swarm content address that `upload_data` returns, 64 hex characters (128 when encrypted). Taken by `download_data`, `storage_ref` and `lookup_by_storage_ref` |
 | **Stamp** | Prepaid storage ticket (BZZ) — configured by duration (hours) and size (small/medium/large) |
-| **Anchor** | Registering a Swarm hash on the blockchain via `anchor_hash` |
-| **Storage reference** | A 64-char hex reference linking on-chain data hash to its storage location (e.g. Swarm hash). Set via `anchor_hash` (with `storage_ref`) or `set_storage_ref`. Set-once, immutable. Enables `lookup_by_storage_ref` reverse lookup |
+| **Anchor** | Registering a data hash on the blockchain via `anchor_hash` |
+| **Storage reference** | A 64-char hex reference linking an on-chain data hash to its storage location: the Swarm reference. Set via `anchor_hash` (with `storage_ref`) or `set_storage_ref`. Set-once, immutable. Enables `lookup_by_storage_ref` reverse lookup |
 | **Transformation** | On-chain link between an original hash and a derived hash, recorded via `record_transform` |
 | **Merge transformation** | On-chain N-to-1 link combining multiple source hashes into one, recorded via `record_merge_transform` |
 | **Lineage / Provenance chain** | The full tree of transformations reachable from any hash (walks both directions), retrieved via `get_provenance_chain` |

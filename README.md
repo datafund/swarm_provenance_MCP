@@ -47,7 +47,7 @@ This MCP server is specifically designed for provenance data use cases, leveragi
 - **Provenance Storage**: Store data with provenance metadata as immutable records whose on-chain registration you can check with `verify_hash`
 - **Health Monitoring**: Check gateway and Swarm network connectivity
 - **Chain Diagnostics** (optional): Check on-chain wallet balance and RPC connectivity for provenance anchoring
-- **On-Chain Anchoring** (optional): Register Swarm hashes on-chain for immutable provenance records
+- **On-Chain Anchoring** (optional): Register data hashes (the SHA-256 of the data) on-chain for immutable provenance records, linked to their Swarm reference
 - **Transformation Lineage** (optional): Record data transformations with [`record_transform`](#record_transform-optional--requires-chain_enabledtrue-and-provenance_wallet_key) and follow the lineage of a hash with [`get_provenance_chain`](#get_provenance_chain-optional--requires-chain_enabledtrue). For step-by-step workflows, see [Record a Transformation](swarm_provenance_mcp/SKILLS.md#b-record-a-transformation), [Multi-Step Pipeline](swarm_provenance_mcp/SKILLS.md#c-multi-step-pipeline) and [Transformation Chain](swarm_provenance_mcp/SKILLS.md#transformation-chain) in SKILLS.md
 - **Merge Transformations** (optional): Record N-to-1 merge transformations combining multiple source hashes into one with [`record_merge_transform`](#record_merge_transform-optional--requires-chain_enabledtrue-and-provenance_wallet_key). For the workflow, see [Merge Multiple Sources](swarm_provenance_mcp/SKILLS.md#d-merge-multiple-sources) in SKILLS.md
 
@@ -58,6 +58,14 @@ This MCP server is specifically designed for provenance data use cases, leveragi
 - Python 3.10 or higher (use `python3` command)
 - Internet connection (uses public gateway by default)
 - Optional: Self-hosted `swarm_connect` gateway service (see Gateway Options below)
+
+### Network requirements
+
+The server needs outbound HTTPS. In a sandbox with an egress allowlist, allow these hosts, or the tool calls fail with connection errors:
+
+- The gateway: `provenance-gateway.datafund.io` by default, or the host in `SWARM_GATEWAY_URL`.
+- With `CHAIN_ENABLED=true` on `base-sepolia` (the default): the RPC `sepolia.base.org`, and the fallbacks the server tries after it, in order: `base-sepolia-rpc.publicnode.com`, `base-sepolia.drpc.org` and `base-sepolia.gateway.tenderly.co`. With `CHAIN_NAME=base`: `mainnet.base.org`, `base-rpc.publicnode.com` and `base.drpc.org`. `CHAIN_RPC_URL` and `CHAIN_RPC_URLS` replace these hosts.
+- `uvx` also needs PyPI the first time it runs the package.
 
 ### From PyPI
 
@@ -294,7 +302,7 @@ Get detailed information about a specific stamp.
 ```
 
 #### `list_stamps`
-List all available postage stamps.
+List postage stamps. By default the result shows the 5 usable stamps with the most time left (by `batchTTL`, then by expiry) and a count line, for example `Showing 5 of 47 stamps (12 usable). Pass all=true for the full list.` With `all: true` it lists every stamp in the gateway's order. The hints and `_next` always use the full list. Expiry times are ISO 8601 UTC, for example `2026-12-02T09:11:00Z`; `get_stamp_status`, `check_stamp_health` and the `extend_stamp` result use the same format.
 
 Each stamp's `Status` uses the same rule as `health_check`:
 - `Usable`: usable, and its `accessMode` is `shared` or absent. Only these stamps work with `upload_data`.
@@ -305,13 +313,14 @@ Each stamp's `Status` uses the same rule as `health_check`:
 
 `_next` is `upload_data` when a stamp is usable, `check_stamp_health` when a stamp is still propagating, and `purchase_stamp` otherwise. If the stamp list is unknown or incomplete (some entries are not in the expected format, or a usable or pending stamp has a batch ID that is not in the expected format), `_next` is `health_check`, never `purchase_stamp`. If no stamp is usable or pending and a stamp has an access mode the gateway does not document, `_next` is `check_stamp_health`, and the recommendation names that stamp's batch ID. If none of those stamps has a valid batch ID, no ID is named and the result does not recommend a purchase: `list_stamps` gives `_next: health_check` and `health_check` gives `_next: list_stamps`. If the same answer repeats, stop and report it to the gateway operator.
 
-**Parameters:** None
+**Parameters:**
+- `all` (boolean): List every stamp, not only the 5 usable stamps with the most time left (default: false)
 
 **Example:**
 ```json
 {
   "name": "list_stamps",
-  "arguments": {}
+  "arguments": {"all": true}
 }
 ```
 
@@ -334,11 +343,11 @@ Extend an existing stamp with additional duration.
 ```
 
 #### `upload_data`
-Upload data to the Swarm network with stamp validation.
+Upload data to the Swarm network with stamp validation. Returns the Swarm reference of the data. The data hash that the chain tools take is the SHA-256 of the uploaded bytes; this tool does not return it.
 
 **Parameters:**
 - `data` (string): Data content to upload (max 4096 bytes)
-- `stamp_id` (string): Postage stamp ID to use for upload
+- `stamp_id` (string): Batch ID of a usable stamp: one that `list_stamps` marks `Usable`, or, only if none is usable and the user approved, one from `purchase_stamp`
 - `content_type` (string): MIME type of the content (optional, default: "application/json")
 - `sign` (string): Signing method (optional). The only accepted value is `"notary"`; see **Signing with the notary** below. Omit it for an unsigned upload. Any other value returns a validation error
 
@@ -364,7 +373,7 @@ A signing failure inside the gateway, for example an unusable notary key, return
 The gateway stores the signed document as `application/json`, whatever `content_type` you send. The result reports the input size as "before signing", because the stored document is larger. The gateway's upload answer has no signature details, so the result says that a notary signature was requested and that the tool did not confirm it. To check the signature, read the `signatures` entry of the stored document (`download_data` returns it) and compare its `signer` with the address that `get_notary_info` returns.
 
 #### `download_data`
-Download data from the Swarm network using a reference hash.
+Download data from the Swarm network using a Swarm reference. The result includes the SHA-256 of the bytes, which is the data hash that the chain tools take.
 
 **Parameters:**
 - `reference` (string): Swarm reference of the data to download: 64 hexadecimal characters, or 128 for an encrypted reference. Chain tools take only 64-character hashes
@@ -476,13 +485,13 @@ Test blockchain RPC connectivity for on-chain provenance. Returns connection sta
 ```
 
 #### `anchor_hash` *(optional — requires `CHAIN_ENABLED=true` and `PROVENANCE_WALLET_KEY`)*
-Register a hash on the blockchain, creating an immutable provenance record with owner, timestamp, and data type. Without `storage_ref`, `swarm_hash` is usually the Swarm reference from `upload_data`. With `storage_ref`, `swarm_hash` is the content hash (SHA-256 of the data) and `storage_ref` is the Swarm reference; the two must differ. Costs gas. If the hash is already registered to the expected owner (`owner`, or the wallet address), it returns the existing record without error. With `storage_ref`, this holds only when the record already links the same storage reference; otherwise it returns an error that shows the existing reference. If another address owns the record, it returns an error that shows both addresses, and it sends no transaction.
+Register a data hash on the blockchain, creating an immutable provenance record with owner, timestamp, and data type. `swarm_hash` is the data hash: the SHA-256 of the data. `storage_ref` is the Swarm reference that `upload_data` returned; the two must differ. Example: `upload_data` returns a Swarm reference; the data hash is the SHA-256 of the uploaded bytes (or the `SHA-256 of the original bytes` line of `download_data`, also for a notary-signed upload); then call `anchor_hash(swarm_hash=<data hash>, storage_ref=<Swarm reference>)`. Costs gas. If the hash is already registered to the expected owner (`owner`, or the wallet address), it returns the existing record without error. With `storage_ref`, this holds only when the record already links the same storage reference; otherwise it returns an error that shows the existing reference. If another address owns the record, it returns an error that shows both addresses, and it sends no transaction.
 
 **Parameters:**
-- `swarm_hash` (string, required): 64-character hex hash to anchor. Without `storage_ref`, usually the Swarm reference from `upload_data`. With `storage_ref`, the content hash (SHA-256 of the data)
+- `swarm_hash` (string, required): The data hash to anchor: the SHA-256 of the data, 64 hex characters
 - `data_type` (string): Data type/category (default: `swarm-provenance`). Must not be empty or only whitespace; at most 64 characters and 64 UTF-8 bytes
 - `owner` (string): Ethereum address to register as owner (defaults to wallet address; requires delegate authorization for other addresses). The wallet's own address and the zero address are refused; a mixed-case address must have a valid EIP-55 checksum
-- `storage_ref` (string): Optional 64-character hex storage reference to link bidirectionally: the Swarm reference that `upload_data` returned. Enables reverse lookup via `lookup_by_storage_ref`. Works with or without `owner`. With `owner`, the server calls the `registerDataFor` overload that takes a storage reference. A reference equal to `swarm_hash` or all zeros is refused
+- `storage_ref` (string): Optional Swarm reference to link bidirectionally: the 64-character hex reference that `upload_data` returned. Enables reverse lookup via `lookup_by_storage_ref`. Works with or without `owner`. With `owner`, the server calls the `registerDataFor` overload that takes a storage reference. A reference equal to `swarm_hash` or all zeros is refused
 - `confirm` (boolean): Set to `true`, together with `quote_id`, to send the transaction. See [Safety behavior](#safety-behavior)
 - `quote_id` (string): The `quote_id` from the quote for exactly these arguments (single use, valid for 10 minutes)
 
@@ -498,10 +507,10 @@ Register a hash on the blockchain, creating an immutable provenance record with 
 ```
 
 #### `verify_hash` *(optional — requires `CHAIN_ENABLED=true`)*
-Check whether a Swarm reference hash is registered on the blockchain. Returns verified status with basic provenance info (owner, timestamp, data type) if found. Read-only — no gas or wallet key required.
+Check whether a data hash (the SHA-256 of the data) is registered on the blockchain. Returns verified status with basic provenance info (owner, timestamp, data type) if found. A record that an older workflow or the Swarm Provenance CLI anchored with a Swarm reference as its key can be checked by passing that Swarm reference. Read-only — no gas or wallet key required.
 
 **Parameters:**
-- `swarm_hash` (string, required): 64-character hex Swarm reference hash to verify
+- `swarm_hash` (string, required): The data hash to verify: the SHA-256 of the data, 64 hex characters
 - `expected_owner` (string): Ethereum address the record must belong to. If the record belongs to another address, the result is an error that shows both addresses
 
 **Example:**
@@ -515,10 +524,10 @@ Check whether a Swarm reference hash is registered on the blockchain. Returns ve
 ```
 
 #### `get_provenance` *(optional — requires `CHAIN_ENABLED=true`)*
-Retrieve the full on-chain provenance record for a Swarm reference hash. Returns owner, registration timestamp, data type, status, transformations, and accessors. Read-only — no gas or wallet key required.
+Retrieve the full on-chain provenance record for a data hash (the SHA-256 of the data). Returns owner, registration timestamp, data type, status, transformations, and accessors. A record that an older workflow or the Swarm Provenance CLI anchored with a Swarm reference as its key can be checked by passing that Swarm reference. Read-only — no gas or wallet key required.
 
 **Parameters:**
-- `swarm_hash` (string, required): 64-character hex Swarm reference hash to look up
+- `swarm_hash` (string, required): The data hash to look up: the SHA-256 of the data, 64 hex characters
 
 **Example:**
 ```json
@@ -534,8 +543,8 @@ Retrieve the full on-chain provenance record for a Swarm reference hash. Returns
 Record a data transformation on-chain, linking the original data to its transformed version. Creates a verifiable lineage trail. The original hash must already be anchored. Costs gas. If the same `(original → new)` pair is already recorded, returns the existing link without spending gas (idempotent).
 
 **Parameters:**
-- `original_hash` (string, required): 64-character hex Swarm reference of the original data (must be already anchored)
-- `new_hash` (string, required): 64-character hex Swarm reference of the transformed data
+- `original_hash` (string, required): The data hash of the original data: its SHA-256, 64 hex characters (must be already anchored)
+- `new_hash` (string, required): The data hash of the transformed data: its SHA-256, 64 hex characters
 - `description` (string): Description of the transformation (max 256 chars, e.g., "Anonymized PII")
 - `restrict_original` (boolean): If true, set the original data status to RESTRICTED after recording the transformation (default: false). This sends two transactions, and a quote covers both
 - `confirm` (boolean): Set to `true`, together with `quote_id`, to send the transaction. See [Safety behavior](#safety-behavior)
@@ -558,8 +567,8 @@ Record a data transformation on-chain, linking the original data to its transfor
 Record an N-to-1 merge transformation on-chain, combining multiple source hashes into a single new hash. All source hashes must be already anchored. Costs gas. Needs contract v2 or later; see [Contract versions](#contract-versions). The default Base Sepolia contract supports merges.
 
 **Parameters:**
-- `source_hashes` (array of strings, required): 2–50 source Swarm reference hashes to merge (each 64-character hex)
-- `new_hash` (string, required): 64-character hex Swarm reference of the merged result
+- `source_hashes` (array of strings, required): 2–50 data hashes of the sources to merge (the SHA-256 of each, 64 hex characters)
+- `new_hash` (string, required): The data hash of the merged result: its SHA-256, 64 hex characters
 - `description` (string): Description of the merge transformation (max 256 chars)
 - `new_data_type` (string): Data type for the merged result (default: `"merged"`). Must not be empty or only whitespace; at most 64 characters and 64 UTF-8 bytes
 - `confirm` (boolean): Set to `true`, together with `quote_id`, to send the transaction. See [Safety behavior](#safety-behavior)
@@ -582,7 +591,7 @@ Record an N-to-1 merge transformation on-chain, combining multiple source hashes
 ```
 
 #### `get_provenance_chain` *(optional — requires `CHAIN_ENABLED=true`)*
-Follow the transformation lineage for a Swarm hash. The tool reads the links from the contract state. Shows how data evolved — from original to each derived version. Read-only — no gas or wallet key required. For the contract versions it works on, see [Contract versions](#contract-versions).
+Follow the transformation lineage for a data hash (the SHA-256 of the data). The tool reads the links from the contract state. Shows how data evolved — from original to each derived version. Read-only — no gas or wallet key required. For the contract versions it works on, see [Contract versions](#contract-versions).
 
 Each node in the output lists its parent hashes, and each transformation prints as an edge: `Edge: <parent_hash> -> <child_hash>: "<description>"`.
 
@@ -593,7 +602,7 @@ The tool returns the nodes it could read. When the lineage is partial, the outpu
 The banner ends with a `Retry:` line: call `get_provenance_chain` on the named hash, or with a larger `max_depth`. RPC transport errors are not reported this way: the server fails over to the next RPC endpoint, or returns a retryable error.
 
 **Parameters:**
-- `swarm_hash` (string, required): 64-character hex Swarm reference hash to trace lineage for
+- `swarm_hash` (string, required): The data hash to trace lineage for: the SHA-256 of the data, 64 hex characters. A record that an older workflow or the Swarm Provenance CLI anchored with a Swarm reference as its key can be checked by passing that Swarm reference.
 - `max_depth` (integer): Maximum depth to traverse (default: 10, range: 1–50)
 
 **Example:**
@@ -608,11 +617,11 @@ The banner ends with a `Retry:` line: call `get_provenance_chain` on the named h
 ```
 
 #### `set_storage_ref` *(optional — requires `CHAIN_ENABLED=true` and `PROVENANCE_WALLET_KEY`)*
-Attach a Swarm storage reference to an existing on-chain record. Set-once: cannot be changed after first write. Owner-only. Useful after `record_transform` to link the transformed data's Swarm storage location.
+Attach a Swarm reference to an existing on-chain record, keyed by its data hash. Set-once: cannot be changed after first write. Owner-only. Useful after `record_transform` to link the transformed data's Swarm storage location.
 
 **Parameters:**
-- `data_hash` (string, required): 64-character hex data hash of the existing on-chain record
-- `storage_ref` (string, required): 64-character hex storage reference to link (e.g. Swarm reference)
+- `data_hash` (string, required): The data hash of the existing on-chain record: the SHA-256 of the data, 64 hex characters
+- `storage_ref` (string, required): The Swarm reference to link: the 64-character hex reference that `upload_data` returned
 - `confirm` (boolean): Set to `true`, together with `quote_id`, to send the transaction. See [Safety behavior](#safety-behavior)
 - `quote_id` (string): The `quote_id` from the quote for exactly these arguments (single use, valid for 10 minutes)
 
@@ -628,10 +637,10 @@ Attach a Swarm storage reference to an existing on-chain record. Set-once: canno
 ```
 
 #### `lookup_by_storage_ref` *(optional — requires `CHAIN_ENABLED=true`)*
-Reverse lookup: find the on-chain provenance record by its Swarm storage reference. Returns the linked data hash and full provenance record if found. Read-only — no gas or wallet key required.
+Reverse lookup: find the on-chain provenance record by its Swarm reference (the linked `storage_ref`). Returns the linked data hash and full provenance record if found. Read-only — no gas or wallet key required.
 
 **Parameters:**
-- `storage_ref` (string, required): 64-character hex storage reference to look up
+- `storage_ref` (string, required): The Swarm reference to look up, 64 hex characters
 
 **Example:**
 ```json
@@ -954,12 +963,12 @@ Expected: a status showing `healthy`, gateway URL, and response time. If chain i
 **List stamps:**
 > "List all available Swarm stamps"
 
-Expected: a list of postage stamps with batch IDs, or a message that no stamps exist yet (with a suggestion to purchase one).
+Expected: the usable postage stamps with the most time left and a count line, or a message that no stamps exist yet (with a suggestion to purchase one).
 
 **Full upload workflow:**
 > "Upload the text 'Hello Swarm!' to the Swarm network"
 
-Claude will walk through: purchasing a stamp, waiting for it to propagate, uploading the data, and returning the Swarm reference hash.
+Claude will walk through: finding a usable stamp (or, with your approval, purchasing one and waiting for it to propagate), uploading the data, and returning the Swarm reference.
 
 **Verify on-chain (if chain enabled):**
 > "Anchor the uploaded hash on-chain and verify it"

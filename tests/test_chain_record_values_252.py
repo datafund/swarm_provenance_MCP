@@ -157,7 +157,7 @@ class TestGolden:
         )
         expected = GP_HEAD + "\n".join(
             [
-                f"   Swarm Hash: {A}",
+                f"   Data Hash: {A}",
                 f"   Owner: {OWNER}",
                 "   Registered: 2023-11-14 22:13:20 UTC",
                 '   Data Type: "swarm-provenance"',
@@ -179,7 +179,7 @@ class TestGolden:
         record = _record(data_type="raw")
         expected = GP_HEAD + "\n".join(
             [
-                f"   Swarm Hash: {A}",
+                f"   Data Hash: {A}",
                 f"   Owner: {OWNER}",
                 "   Registered: 2023-11-14 22:13:20 UTC",
                 '   Data Type: "raw"',
@@ -192,7 +192,7 @@ class TestGolden:
         record = _record(timestamp=1, data_type="x", status=2)
         expected = GP_HEAD + "\n".join(
             [
-                f"   Swarm Hash: {A}",
+                f"   Data Hash: {A}",
                 f"   Owner: {OWNER}",
                 "   Registered: 1970-01-01 00:00:01 UTC",
                 '   Data Type: "x"',
@@ -348,7 +348,7 @@ class TestGoldenVerifyAndSetStorageRef:
         record = _record(status=status, storage_ref=ref)
         name = ["ACTIVE", "RESTRICTED", "DELETED"][status]
         lines = [
-            f"   Swarm Hash: {A}",
+            f"   Data Hash: {A}",
             f"   Owner: {OWNER}",
             "   Registered: 2023-11-14 22:13:20 UTC",
             '   Data Type: "swarm-provenance"',

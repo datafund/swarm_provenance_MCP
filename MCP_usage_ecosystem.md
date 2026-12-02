@@ -111,24 +111,24 @@ Our Swarm Provenance MCP server provides these 20 tools. The 10 chain tools are 
 
 - `purchase_stamp` - Create new postage stamps for data uploads
 - `get_stamp_status` - Check stamp details and utilization
-- `list_stamps` - List local stamps with access mode (shared/owned/pool; this server can upload only to shared stamps)
+- `list_stamps` - List local stamps with access mode (shared/owned/pool; this server can upload only to shared stamps). By default it shows the 5 usable stamps with the most time left and a count line; `all: true` lists every stamp. Expiry times are ISO 8601 UTC
 - `extend_stamp` - Extend an existing stamp's time to live by `duration_hours` (does not add storage capacity)
 - `upload_data` - Store data on Swarm network (4KB limit)
-- `download_data` - Retrieve data from Swarm by reference
+- `download_data` - Retrieve data from Swarm by Swarm reference; the result includes the SHA-256 of the bytes (the data hash)
 - `check_stamp_health` - Diagnose stamp upload readiness with errors/warnings
 - `get_wallet_info` - Node wallet address and BZZ balance (diagnostic)
 - `get_notary_info` - Check notary signing service availability
 - `health_check` - Verify gateway and network connectivity
 - `chain_balance` - Check on-chain wallet ETH balance with funding guidance *(requires `CHAIN_ENABLED=true` + wallet key)*
 - `chain_health` - Test blockchain RPC connectivity *(requires `CHAIN_ENABLED=true`)*
-- `anchor_hash` - Register Swarm hash on-chain *(requires `CHAIN_ENABLED=true` + wallet key, costs gas)*
-- `verify_hash` - Check if hash is registered on-chain *(requires `CHAIN_ENABLED=true`, read-only)*
-- `get_provenance` - Retrieve full on-chain provenance record *(requires `CHAIN_ENABLED=true`, read-only)*
-- `record_transform` - Record data transformation linking original to new hash *(requires `CHAIN_ENABLED=true` + wallet key, costs gas)*
+- `anchor_hash` - Register a data hash (the SHA-256 of the data) on-chain, optionally linked to its Swarm reference as `storage_ref` *(requires `CHAIN_ENABLED=true` + wallet key, costs gas)*
+- `verify_hash` - Check if a data hash is registered on-chain *(requires `CHAIN_ENABLED=true`, read-only)*
+- `get_provenance` - Retrieve the full on-chain provenance record of a data hash *(requires `CHAIN_ENABLED=true`, read-only)*
+- `record_transform` - Record data transformation linking the original data hash to the new data hash *(requires `CHAIN_ENABLED=true` + wallet key, costs gas)*
 - `record_merge_transform` - Record an N-to-1 merge of 2 to 50 anchored source hashes into one new hash *(requires `CHAIN_ENABLED=true` + wallet key, costs gas)*
 - `get_provenance_chain` - Follow transformation lineage tree *(requires `CHAIN_ENABLED=true`, read-only)*
-- `set_storage_ref` - Attach a Swarm storage reference to an existing on-chain record, set once, owner only *(requires `CHAIN_ENABLED=true` + wallet key, costs gas)*
-- `lookup_by_storage_ref` - Find the on-chain record linked to a storage reference *(requires `CHAIN_ENABLED=true`, read-only)*
+- `set_storage_ref` - Attach a Swarm reference to an existing on-chain record, set once, owner only *(requires `CHAIN_ENABLED=true` + wallet key, costs gas)*
+- `lookup_by_storage_ref` - Find the on-chain record linked to a Swarm reference *(requires `CHAIN_ENABLED=true`, read-only)*
 
 The tools that cost gas (`anchor_hash`, `record_transform`, `record_merge_transform`, `set_storage_ref`) take `confirm` and `quote_id`. On mainnet, or with `CHAIN_REQUIRE_CONFIRM=true`, the first call sends nothing and returns a quote with a `quote_id`; after the user approves, call the tool again with the same arguments, `confirm: true` and the `quote_id`. See "Confirmed quotes for spending tools" in the README.
 
@@ -182,14 +182,14 @@ Prompts are higher-level than individual tools — they describe multi-step work
 ## 🔗 Integration Examples
 
 ### **Research Workflow:**
-1. AI agent purchases stamp for data storage
+1. AI agent uses a usable stamp from `list_stamps`, or buys one after the user approves
 2. Uploads research dataset with metadata
 3. Shares the Swarm reference so peers can retrieve the dataset and look up its on-chain record
 4. Maintains immutable record of data provenance
 
 ### **Source Documents:**
-1. Journalist uploads source documents and anchors their Swarm references on-chain
-2. Anyone can call `verify_hash` to check that a reference is registered on-chain, with its owner and time
+1. Journalist uploads source documents and anchors their data hashes on-chain, each linked to its Swarm reference
+2. Anyone can call `lookup_by_storage_ref` with a Swarm reference, or `verify_hash` with a data hash, to check that it is registered on-chain, with its owner and time
 3. `download_data` reports content as verified only when it is at most 4096 bytes and its single-chunk Swarm address equals the reference. References from `/bzz` uploads name a manifest; references from `upload_data` most likely do too, so they are usually reported as not checked. Checking those needs a raw chunk endpoint on the gateway, tracked in [datafund/swarm_connect#499](https://github.com/datafund/swarm_connect/issues/499)
 4. Fact-checkers compare the downloaded documents with the on-chain record
 

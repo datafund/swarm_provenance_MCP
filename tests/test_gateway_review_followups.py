@@ -200,7 +200,7 @@ class TestMoreUnknownOutcomes:
             )
         text = result.content[0].text
         assert (
-            "Before this call the stamp had expiry 2026-10-08-11-02, TTL 93165s" in text
+            "Before this call the stamp had expiry 2026-10-08T11:02:00Z, TTL 93165s" in text
         )
         assert "about 48h later" in text
         gw.get_stamp_details.assert_called_once_with(TEST_STAMP_ID)
@@ -248,7 +248,7 @@ class TestListStampsShowsIdentity:
                 ],
                 "total_count": 1,
             }
-            result = await call_tool_directly(server, "list_stamps", {})
+            result = await call_tool_directly(server, "list_stamps", {"all": True})
         text = result.content[0].text
         assert 'Label: "run-42" | Depth: 17 | Purchased: 1m ago' in text
 
@@ -258,7 +258,7 @@ class TestListStampsShowsIdentity:
                 "stamps": [{"batchID": TEST_STAMP_ID, "usable": True, "label": ""}],
                 "total_count": 1,
             }
-            result = await call_tool_directly(server, "list_stamps", {})
+            result = await call_tool_directly(server, "list_stamps", {"all": True})
         text = result.content[0].text
         assert "Label:" not in text
         assert "Purchased:" not in text

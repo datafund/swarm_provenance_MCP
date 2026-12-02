@@ -1107,7 +1107,7 @@ class TestStampAccessMode:
                 ],
                 "total_count": 1,
             }
-            result = await call_tool_directly(server, "list_stamps", {})
+            result = await call_tool_directly(server, "list_stamps", {"all": True})
 
         text = result.content[0].text
         assert "Access: owned" in text
@@ -1145,7 +1145,7 @@ class TestStampAccessMode:
                 ],
                 "total_count": 1,
             }
-            result = await call_tool_directly(server, "list_stamps", {})
+            result = await call_tool_directly(server, "list_stamps", {"all": True})
 
         text = result.content[0].text
         assert "Propagation: propagating" in text

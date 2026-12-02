@@ -198,7 +198,8 @@ TOOLS = {
         {"check_stamp_health": _check_body},
     ),
     "get_stamp_status": ({"stamp_id": TEST_STAMP_ID}, {"get_stamp_details": _details}),
-    "list_stamps": ({}, {"list_stamps": lambda: _list_body(usable=True)}),
+    # all=true: every stamp in gateway order, as before #312.
+    "list_stamps": ({"all": True}, {"list_stamps": lambda: _list_body(usable=True)}),
     # Two stamps: a pool stamp (not usable by this server) and a usable
     # shared one. A bad second entry must not leave only the pool stamp to
     # decide on a purchase.
@@ -206,7 +207,7 @@ TOOLS = {
         {},
         {"health_check": _health, "list_stamps": lambda: _two_stamps()},
     ),
-    "list_stamps[two]": ({}, {"list_stamps": lambda: _two_stamps()}),
+    "list_stamps[two]": ({"all": True}, {"list_stamps": lambda: _two_stamps()}),
     "purchase_stamp": (
         {"duration_hours": 24, "label": "run-1"},
         {"purchase_stamp": _purchase_body},

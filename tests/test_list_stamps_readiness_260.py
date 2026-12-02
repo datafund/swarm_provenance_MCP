@@ -40,7 +40,7 @@ async def _list(server, stamps, total_count=None):
     body["total_count"] = len(stamps) if total_count is None else total_count
     with patch("swarm_provenance_mcp.server.gateway_client") as gw:
         gw.list_stamps.return_value = body
-        result = await call_tool_directly(server, "list_stamps", {})
+        result = await call_tool_directly(server, "list_stamps", {"all": True})
     assert not result.isError
     return result.content[0].text
 

@@ -11,6 +11,7 @@ import re
 import secrets
 import time
 import traceback
+from datetime import datetime, timezone
 from decimal import Decimal, localcontext
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
@@ -74,6 +75,32 @@ def _gw_text(value: Any, max_chars: int = 100) -> str:
     """A gateway text field for printing: only a str, through _gw; "" for
     any other type, so a wrong-typed value is never shown as its repr."""
     return _gw(value, max_chars) if isinstance(value, str) else ""
+
+
+# The gateway's expectedExpiration: YYYY-MM-DD-HH-MM in UTC (#312).
+_GATEWAY_EXPIRY = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})-([0-9]{2})-([0-9]{2})")
+
+
+def _parse_expiry(value: Any) -> Optional[datetime]:
+    """A gateway expiry in its YYYY-MM-DD-HH-MM UTC format, or None."""
+    if not isinstance(value, str):
+        return None
+    match = _GATEWAY_EXPIRY.fullmatch(value)
+    if match is None:
+        return None
+    try:
+        return datetime(*(int(part) for part in match.groups()), tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def _expiry_text(value: Any, max_chars: int = 100) -> str:
+    """A gateway expiry for printing: ISO 8601 UTC with Z when it is in the
+    gateway's format, otherwise the value through _gw, as before #312."""
+    parsed = _parse_expiry(value)
+    if parsed is None:
+        return _gw(value, max_chars)
+    return parsed.strftime("%Y-%m-%dT%H:%M:00Z")
 
 
 def _is_text(value: Any) -> bool:
@@ -1125,7 +1152,7 @@ def _stamp_baseline(stamp_id: str) -> str:
     # Only values that pass a check: a part that fails is left out.
     parts = []
     if _is_text(details.get("expectedExpiration")):
-        parts.append(f"expiry {_gw(details['expectedExpiration'])}")
+        parts.append(f"expiry {_expiry_text(details['expectedExpiration'])}")
     ttl = details.get("batchTTL")
     if _is_plain_int(ttl) or _number_in(ttl, 0, MAX_TTL_SECONDS) is not None:
         parts.append(f"TTL {_gw(ttl)}s")
@@ -2238,8 +2265,18 @@ def create_server() -> Server:
             ),
             Tool(
                 name="list_stamps",
-                description=f"List postage stamps available on the gateway. Each stamp includes its access mode: shared (public, any gateway user can upload to it), owned (registered to the wallet that paid for it) or pool (gateway inventory). This server sends no wallet, so the gateway refuses its uploads to owned and pool stamps: use a shared stamp. Each stamp's Status says whether this server can upload to it and, if not, why: not usable by this server (pool, owned or another access mode), not usable yet (may still be propagating: poll check_stamp_health, do not buy another), cannot become usable ({_SPENT_REASONS_PHRASE}) or cannot be used because its batch ID is not in the expected format. If the stamp list is unknown or incomplete, do not buy a stamp: follow _next. Also shows expiration.",
-                inputSchema={"type": "object", "properties": {}, "required": []},
+                description=f"List postage stamps available on the gateway. Each stamp includes its access mode: shared (public, any gateway user can upload to it), owned (registered to the wallet that paid for it) or pool (gateway inventory). This server sends no wallet, so the gateway refuses its uploads to owned and pool stamps: use a shared stamp. Each stamp's Status says whether this server can upload to it and, if not, why: not usable by this server (pool, owned or another access mode), not usable yet (may still be propagating: poll check_stamp_health, do not buy another), cannot become usable ({_SPENT_REASONS_PHRASE}) or cannot be used because its batch ID is not in the expected format. If the stamp list is unknown or incomplete, do not buy a stamp: follow _next. By default it shows only the {LIST_STAMPS_DEFAULT_SHOWN} usable stamps with the most time left and a count line; pass all=true for every stamp. Hints and _next always use the full list. Expiry times are ISO 8601 UTC (for example 2026-12-02T09:11:00Z).",
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "all": {
+                            "type": "boolean",
+                            "description": f"List every stamp in the gateway's order, not only the {LIST_STAMPS_DEFAULT_SHOWN} usable stamps with the most time left (default: false).",
+                            "default": False,
+                        },
+                    },
+                    "required": [],
+                },
             ),
             Tool(
                 name="extend_stamp",
@@ -3209,7 +3246,7 @@ async def handle_get_stamp_status(arguments: Dict[str, Any]) -> CallToolResult:
         response_text += f"Batch TTL: {shown}\n"
 
         expiry = result.get("expectedExpiration")
-        expiry = _gw(expiry) if isinstance(expiry, str) else "N/A"
+        expiry = _expiry_text(expiry) if isinstance(expiry, str) else "N/A"
         response_text += f"Expected Expiration: {expiry}\n"
 
         # Enhanced usability information
@@ -3339,13 +3376,59 @@ def _stamp_age(value: Any) -> Optional[float]:
     return _number_in(value, 0, MAX_STAMP_AGE_SECONDS)
 
 
+# How many usable stamps list_stamps prints without all=true (#312).
+LIST_STAMPS_DEFAULT_SHOWN = 5
+
+
+def _time_left(stamp: Dict[str, Any]) -> float:
+    """Seconds a stamp has left, for sorting: batchTTL when it is a sane
+    number, else the time until its expectedExpiration, else -inf (last)."""
+    ttl = _number_in(stamp.get("batchTTL"), 0, MAX_TTL_SECONDS)
+    if ttl is not None:
+        return float(ttl)
+    expiry = _parse_expiry(stamp.get("expectedExpiration"))
+    if expiry is not None:
+        return expiry.timestamp() - time.time()
+    return float("-inf")
+
+
+def _top_usable_stamps(stamps: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The usable stamps (by _stamp_readiness, with a valid batch ID) with
+    the most time left, at most LIST_STAMPS_DEFAULT_SHOWN. The sort is
+    stable, so ties keep the gateway's order."""
+    usable = [
+        s
+        for s in stamps
+        if _stamp_readiness(s) == "writable"
+        and _clean_gateway_batch_id(s.get("batchID")) is not None
+    ]
+    usable.sort(key=_time_left, reverse=True)
+    return usable[:LIST_STAMPS_DEFAULT_SHOWN]
+
+
 async def handle_list_stamps(arguments: Dict[str, Any]) -> CallToolResult:
     """Handle stamp listing requests.
 
     Uses the readiness rule health_check uses (_stamp_readiness): a stamp is
     usable here only when it is usable and its access mode is one this
     server can write to. _next follows the same order as health_check.
+
+    By default only the LIST_STAMPS_DEFAULT_SHOWN usable stamps with the most
+    time left are printed, with a count line (#312); ``all`` prints every
+    stamp in gateway order. Hints and _next always use the full list.
     """
+    show_all = arguments.get("all", False)
+    if not isinstance(show_all, bool):
+        error_msg = "Validation error: all must be true or false"
+        return CallToolResult(
+            content=[
+                TextContent(
+                    type="text",
+                    text=_format_error(error_msg, retryable=False),
+                )
+            ],
+            isError=True,
+        )
     try:
         result = gateway_client.list_stamps()
         listed = _stamp_list(result)
@@ -3364,14 +3447,30 @@ async def handle_list_stamps(arguments: Dict[str, Any]) -> CallToolResult:
         # either: both kinds make the list incomplete.
         no_id = counts["unreadable"]
 
+        if show_all:
+            shown_stamps = stamps
+        else:
+            shown_stamps = _top_usable_stamps(stamps)
         if not stamps:
             response_text = "📭 No stamps found.\n\n💡 Use the 'purchase_stamp' tool to create your first stamp!"
         else:
-            response_text = f"📋 Found {len(stamps)} stamp(s):\n\n"
+            if show_all:
+                response_text = f"📋 Found {len(stamps)} stamp(s):\n\n"
+            else:
+                response_text = (
+                    f"📋 Showing {len(shown_stamps)} of {len(stamps)} stamps "
+                    f"({counts['writable']} usable)."
+                )
+                if len(shown_stamps) < len(stamps):
+                    response_text += " Pass all=true for the full list."
+                response_text += "\n\n"
 
-            for stamp in stamps:
+            for stamp in shown_stamps:
                 batch_id = _clean_gateway_batch_id(stamp.get("batchID")) or "N/A"
-                expiration = _gw_text(stamp.get("expectedExpiration"), 40) or "N/A"
+                expiry = stamp.get("expectedExpiration")
+                expiration = (
+                    _expiry_text(expiry, 40) if isinstance(expiry, str) else ""
+                ) or "N/A"
                 kind = _stamp_readiness(stamp)
                 status = _stamp_status(stamp, kind)
                 if kind in ("writable", "pending") and batch_id == "N/A":
@@ -3416,7 +3515,7 @@ async def handle_list_stamps(arguments: Dict[str, Any]) -> CallToolResult:
             response_text += "\n💡 All stamps are public (shared): other gateway users can fill them. For production use with predictable capacity, run your own Bee node or gateway. This server sends no wallet, so it cannot upload to wallet-owned stamps.\n"
 
         # Labels of shared stamps are written by other gateway users.
-        if any(_is_text(s.get("label")) for s in stamps):
+        if any(_is_text(s.get("label")) for s in shown_stamps):
             response_text += f"\n{QUOTED_NOTE}\n"
 
         if (unreadable or no_id) and (counts["writable"] or counts["pending"]):
@@ -4570,7 +4669,7 @@ async def handle_check_stamp_health(arguments: Dict[str, Any]) -> CallToolResult
             elif _is_plain_int(status.get("batchTTL")):
                 response_text += f"   TTL: {_gw(status['batchTTL'], 40)}\n"
             if _is_text(status.get("expectedExpiration")):
-                response_text += f"   Expires: {_gw(status['expectedExpiration'])}\n"
+                response_text += f"   Expires: {_expiry_text(status['expectedExpiration'])}\n"
 
         # Propagation timing (from gateway, when available)
         propagation_status = result.get("propagationStatus")

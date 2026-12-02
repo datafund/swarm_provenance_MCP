@@ -18,8 +18,10 @@
   },
   {
     "name": "list_stamps",
-    "description": "List all available postage stamps with their details.",
-    "parameters": {}
+    "description": "List postage stamps: by default the 5 usable stamps with the most time left and a count line.",
+    "parameters": {
+      "all": "boolean (optional) — list every stamp, default false"
+    }
   },
   {
     "name": "extend_stamp",
@@ -31,17 +33,17 @@
   },
   {
     "name": "upload_data",
-    "description": "Upload data to the Swarm network using a valid postage stamp (max 4KB).",
+    "description": "Upload data to the Swarm network using a usable postage stamp from list_stamps (max 4KB). Returns a Swarm reference.",
     "parameters": {
       "data": "string (required) — data content to upload",
-      "stamp_id": "string (required) — 64-char hex batch ID",
+      "stamp_id": "string (required) — 64-char hex batch ID of a usable stamp from list_stamps",
       "content_type": "string (optional) — MIME type, default application/json",
       "sign": "string (optional) — signing method: notary (the gateway signs the data at upload time)"
     }
   },
   {
     "name": "download_data",
-    "description": "Download data from the Swarm network using a reference hash.",
+    "description": "Download data from the Swarm network using a Swarm reference.",
     "parameters": {
       "reference": "string (required) — 64-char hex Swarm reference (128 for an encrypted reference)"
     }
@@ -82,35 +84,35 @@
     "name": "anchor_hash",
     "description": "Register a hash on the blockchain as an immutable provenance record (costs gas). Requires CHAIN_ENABLED=true.",
     "parameters": {
-      "swarm_hash": "string (required) — 64-char hex hash to anchor",
+      "swarm_hash": "string (required) — 64-char hex data hash (SHA-256 of the data) to anchor",
       "data_type": "string (optional) — data type of the record, default swarm-provenance",
       "owner": "string (optional) — Ethereum address to register as the data owner, default the wallet",
-      "storage_ref": "string (optional) — 64-char hex Swarm reference to link with swarm_hash",
+      "storage_ref": "string (optional) — 64-char hex Swarm reference (from upload_data) to link with the data hash",
       "confirm": "boolean (optional) — set to true, with quote_id, to send the transaction",
       "quote_id": "string (optional) — the quote_id returned by the quote for exactly these arguments"
     }
   },
   {
     "name": "verify_hash",
-    "description": "Check whether a Swarm reference hash is registered on the blockchain (read-only). Requires CHAIN_ENABLED=true.",
+    "description": "Check whether a data hash is registered on the blockchain (read-only). Requires CHAIN_ENABLED=true.",
     "parameters": {
-      "swarm_hash": "string (required) — 64-char hex Swarm reference hash",
+      "swarm_hash": "string (required) — 64-char hex data hash (SHA-256 of the data)",
       "expected_owner": "string (optional) — Ethereum address the record must belong to"
     }
   },
   {
     "name": "get_provenance",
-    "description": "Retrieve the full on-chain provenance record for a Swarm reference hash (read-only). Requires CHAIN_ENABLED=true.",
+    "description": "Retrieve the full on-chain provenance record for a data hash (read-only). Requires CHAIN_ENABLED=true.",
     "parameters": {
-      "swarm_hash": "string (required) — 64-char hex Swarm reference hash"
+      "swarm_hash": "string (required) — 64-char hex data hash (SHA-256 of the data)"
     }
   },
   {
     "name": "record_transform",
     "description": "Record a data transformation on-chain, linking the original data to its transformed version (costs gas). Requires CHAIN_ENABLED=true.",
     "parameters": {
-      "original_hash": "string (required) — 64-char hex hash of the original data (already anchored)",
-      "new_hash": "string (required) — 64-char hex hash of the transformed data (not yet anchored)",
+      "original_hash": "string (required) — 64-char hex data hash of the original data (already anchored)",
+      "new_hash": "string (required) — 64-char hex data hash of the transformed data (not yet anchored)",
       "description": "string (optional) — description of the transformation, max 256 characters",
       "restrict_original": "boolean (optional) — set the original data to RESTRICTED after recording",
       "confirm": "boolean (optional) — set to true, with quote_id, to send the transaction",
@@ -121,8 +123,8 @@
     "name": "record_merge_transform",
     "description": "Record an N-to-1 merge transformation on-chain, linking several source hashes to one merged result (costs gas). Requires CHAIN_ENABLED=true.",
     "parameters": {
-      "source_hashes": "array (required) — 2 to 50 64-char hex hashes of the source data (already anchored)",
-      "new_hash": "string (required) — 64-char hex hash of the merged data (not yet anchored)",
+      "source_hashes": "array (required) — 2 to 50 64-char hex data hashes of the source data (already anchored)",
+      "new_hash": "string (required) — 64-char hex data hash of the merged data (not yet anchored)",
       "description": "string (optional) — description of the merge, max 256 characters",
       "new_data_type": "string (optional) — data type of the merged result, default merged",
       "confirm": "boolean (optional) — set to true, with quote_id, to send the transaction",
@@ -131,9 +133,9 @@
   },
   {
     "name": "get_provenance_chain",
-    "description": "Follow the transformation lineage of a Swarm hash in both directions (read-only). Requires CHAIN_ENABLED=true.",
+    "description": "Follow the transformation lineage of a data hash in both directions (read-only). Requires CHAIN_ENABLED=true.",
     "parameters": {
-      "swarm_hash": "string (required) — 64-char hex Swarm reference hash",
+      "swarm_hash": "string (required) — 64-char hex data hash (SHA-256 of the data)",
       "max_depth": "integer (optional) — maximum depth to traverse, default 10"
     }
   },
@@ -141,8 +143,8 @@
     "name": "set_storage_ref",
     "description": "Attach a Swarm storage reference to an existing on-chain record, set-once (costs gas). Requires CHAIN_ENABLED=true.",
     "parameters": {
-      "data_hash": "string (required) — 64-char hex data hash of the existing on-chain record",
-      "storage_ref": "string (required) — 64-char hex storage reference to link",
+      "data_hash": "string (required) — 64-char hex data hash (SHA-256 of the data) of the existing on-chain record",
+      "storage_ref": "string (required) — 64-char hex Swarm reference to link",
       "confirm": "boolean (optional) — set to true, with quote_id, to send the transaction",
       "quote_id": "string (optional) — the quote_id returned by the quote for exactly these arguments"
     }
@@ -151,7 +153,7 @@
     "name": "lookup_by_storage_ref",
     "description": "Find the on-chain provenance record by its Swarm storage reference (read-only). Requires CHAIN_ENABLED=true.",
     "parameters": {
-      "storage_ref": "string (required) — 64-char hex storage reference"
+      "storage_ref": "string (required) — 64-char hex Swarm reference"
     }
   }
 ]

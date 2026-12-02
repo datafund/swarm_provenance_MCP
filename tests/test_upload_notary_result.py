@@ -47,7 +47,7 @@ async def test_signed_upload_says_requested_and_not_confirmed():
     assert "🔐 Notary Signature:" in text
     assert "Not confirmed by this tool" in text
     assert "Signer" not in text
-    assert f"Reference Hash: `{REFERENCE}`" in text
+    assert f"Swarm Reference: `{REFERENCE}`" in text
     assert "_next: download_data" in text
 
 
@@ -110,8 +110,8 @@ SIGNED_RESULT_GOLDEN = (
     f"   Stamp Used: `{STAMP_ID}`\n"
     "   Signing: notary (requested)\n\n"
     "🔗 Retrieval Information:\n"
-    f"   Reference Hash: `{REFERENCE}`\n"
-    "   💡 Copy this reference hash to download your data later using the "
+    f"   Swarm Reference: `{REFERENCE}`\n"
+    "   💡 Copy this Swarm reference to download your data later using the "
     "'download_data' tool.\n\n"
     "🔐 Notary Signature:\n"
     "   The gateway signs the document on upload and refuses the upload if it "

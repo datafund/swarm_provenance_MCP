@@ -4,7 +4,7 @@
   "title": "Swarm Provenance",
   "description": "MCP server that lets AI agents store, sign, anchor and verify data provenance on Swarm.",
   "version": "0.3.0",
-  "websiteUrl": "https://dataprovenance.app",
+  "websiteUrl": "https://github.com/datafund/provenance",
   "repository": {
     "url": "https://github.com/datafund/swarm_provenance_MCP",
     "source": "github"

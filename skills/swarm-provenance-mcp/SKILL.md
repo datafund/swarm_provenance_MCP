@@ -110,7 +110,7 @@ The server runs with defaults and an empty file. From a source install, you can 
 
 "Mainnet" means any chain ID other than 84532, 11155111, 31337 or 1337. The README lists the other variables (RPC URLs, contract, gas limit) under [Configuration](../../README.md#configuration).
 
-Read-only verification needs no setting: with `CHAIN_ENABLED` unset, the server lists `verify_hash`, `get_provenance`, `get_provenance_chain`, `lookup_by_storage_ref` and `chain_health`. v0.3.0 and earlier list them only with `CHAIN_ENABLED=true`; if `health_check` reports a newer release, update first. A wallet key alone does not turn on the write tools.
+Read-only verification needs no setting: with `CHAIN_ENABLED` unset, the server lists `verify_hash`, `get_provenance`, `get_provenance_chain`, `lookup_by_storage_ref` and `chain_health`. v0.3.1 and earlier list them only with `CHAIN_ENABLED=true`; if `health_check` reports a newer release, update first. A wallet key alone does not turn on the write tools.
 
 To allow chain writes, add the wallet key and the caps to the same file, never to the client configuration or a command line:
 
@@ -175,7 +175,7 @@ Restart the client, then call `health_check`. It reports the gateway, the Swarm 
 
 ## Step 1: verify a receipt
 
-A receipt is a Swarm reference whose content is stored on Swarm and whose hash is registered on-chain with that reference as its storage reference. Verifying it needs no wallet and no payment. `download_data`, `lookup_by_storage_ref` and `verify_hash` work with the default settings (on v0.3.0 and earlier the chain tools need `CHAIN_ENABLED=true`).
+A receipt is a Swarm reference whose content is stored on Swarm and whose hash is registered on-chain with that reference as its storage reference. Verifying it needs no wallet and no payment. `download_data`, `lookup_by_storage_ref` and `verify_hash` work with the default settings (on v0.3.1 and earlier the chain tools need `CHAIN_ENABLED=true`).
 
 <!-- TODO(datafund/provenance#33): replace <REFERENCE> with the published demo receipt. -->
 ```text

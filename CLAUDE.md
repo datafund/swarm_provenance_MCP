@@ -182,7 +182,7 @@ Read from the process environment, then an env file. The env file is never taken
 - `DEFAULT_STAMP_SIZE`: Default stamp size — `small`, `medium`, or `large` (default: `small`)
 - `PAYMENT_MODE`: Gateway payment tier: `free` for the rate-limited free tier, or empty for no `X-Payment-Mode` header (default: `free`). Stripped and lower-cased; any other value fails at start-up
 - `MCP_SERVER_NAME`: Server identification (default: `swarm-provenance-mcp`)
-- `MCP_SERVER_VERSION`: Server version (default: `0.3.0`)
+- `MCP_SERVER_VERSION`: Server version (default: `0.3.1`)
 - `CHAIN_ENABLED`: Chain tools (default: unset). Unset lists the read-only chain tools, `true` lists all of them (writes also need `PROVENANCE_WALLET_KEY`), `false` lists none. An empty value counts as unset
 - `UPDATE_CHECK`: Let `health_check` ask pypi.org for a newer release (default: `true`)
 - `CHAIN_NAME`: Blockchain network (`base-sepolia`, `base`, or `localhost`, default: `base-sepolia`)

@@ -3,7 +3,7 @@
   "name": "io.github.datafund/swarm-provenance-mcp",
   "title": "Swarm Provenance",
   "description": "MCP server that lets AI agents store, sign, anchor and verify data provenance on Swarm.",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "websiteUrl": "https://github.com/datafund/provenance",
   "repository": {
     "url": "https://github.com/datafund/swarm_provenance_MCP",
@@ -13,7 +13,7 @@
     {
       "registryType": "pypi",
       "identifier": "swarm-provenance-mcp",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
@@ -46,7 +46,7 @@
     },
     {
       "registryType": "oci",
-      "identifier": "ghcr.io/datafund/swarm-provenance-mcp:0.3.0",
+      "identifier": "ghcr.io/datafund/swarm-provenance-mcp:0.3.1",
       "transport": {
         "type": "stdio"
       },

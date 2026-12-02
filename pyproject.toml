@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "swarm-provenance-mcp"
-version = "0.3.0"
+version = "0.3.1"
 description = "MCP server that lets AI agents store, sign, anchor and verify data provenance on Swarm."
 readme = "README.md"
 requires-python = ">=3.10"

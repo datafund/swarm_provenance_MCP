@@ -140,10 +140,17 @@ class TestAllTrue:
         assert "Found 9 stamp(s)" in text
         assert "Showing" not in text
 
-    @pytest.mark.parametrize("value", ["true", 1, None, [True]])
+    @pytest.mark.parametrize("value", ["true", 1, 0, [True], {}])
     async def test_non_bool_all_is_refused(self, server, value):
         text = await _list(server, [_stamp(1, ttl=1)], {"all": value}, is_error=True)
         assert "all" in text
+
+    async def test_null_all_is_the_default(self, server):
+        # Some MCP clients send null for an unset optional parameter.
+        stamps = [_stamp(i, ttl=i * 1000) for i in range(1, 9)]
+        text = await _list(server, stamps, {"all": None})
+        assert text == await _list(server, stamps)
+        assert _shown_ids(text) == [_id(i) for i in (8, 7, 6, 5, 4)]
 
     def test_schema(self):
         import asyncio

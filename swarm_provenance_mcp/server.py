@@ -507,9 +507,13 @@ TWO HASHES:
 - Swarm reference: the Swarm address that upload_data returns (64 hex). storage_ref,
   download_data and lookup_by_storage_ref take it.
 - Example: upload_data returns a Swarm reference; the data hash is the SHA-256 of the
-  uploaded bytes (download_data prints it as "SHA-256 of the original bytes", also
-  for a notary-signed upload); then
+  uploaded bytes (for an unsigned upload, download_data prints it as "SHA-256 of the
+  original bytes"); then
   anchor_hash(swarm_hash=<data hash>, storage_ref=<Swarm reference>).
+- For a notary-signed upload, the data hash is the SHA-256 of the data field as
+  canonical JSON (Python json.dumps(data, sort_keys=True, separators=(',', ':'))),
+  the value the notary signs. This server does not compute it: download_data's
+  SHA-256 line is then the hash of the stored signed document, not the data hash.
 - A record that an older workflow or the Swarm Provenance CLI anchored with a Swarm
   reference as its key can be checked by passing that Swarm reference.
 
@@ -592,6 +596,17 @@ NOTARY_NOT_CONFIRMED_TEXT = (
 
 # Validation patterns
 STAMP_ID_PATTERN = re.compile(r"^[a-fA-F0-9]{64}$")
+# The data hash of a notary-signed upload (#312): what the gateway's notary
+# signs (swarm_connect app/services/provenance.py sign_document) and what
+# the SDK's content_hash covers for raw documents.
+_NOTARY_DATA_HASH = (
+    'For a notary-signed upload, the data hash is the SHA-256 of the data '
+    'field as canonical JSON (Python json.dumps(data, sort_keys=True, '
+    "separators=(',', ':'))), the value the notary signs; this server does "
+    "not compute it, and download_data's SHA-256 line is then the hash of "
+    'the stored signed document, not the data hash.'
+)
+
 REFERENCE_HASH_PATTERN = re.compile(r"^[a-fA-F0-9]{64}$")
 # A Swarm reference to download: 64 hex characters, or 128 for an encrypted
 # reference (reference plus decryption key). Chain tools take bytes32, so they
@@ -2450,11 +2465,13 @@ def create_server() -> Server:
                             "the data (64 hex). storage_ref is the Swarm reference "
                             "that upload_data returned; the two must differ. "
                             "Example: upload_data returns a Swarm reference; the "
-                            "data hash is the SHA-256 of the uploaded bytes (or the "
-                            "'SHA-256 of the original bytes' line of download_data, "
-                            "also for a notary-signed upload); then call "
+                            "data hash is the SHA-256 of the uploaded bytes (for an "
+                            "unsigned upload, the 'SHA-256 of the original bytes' "
+                            "line of download_data); then call "
                             "anchor_hash(swarm_hash=<data hash>, storage_ref=<Swarm "
-                            "reference>). Costs gas — requires a funded "
+                            "reference>). "
+                            + _NOTARY_DATA_HASH
+                            + " Costs gas — requires a funded "
                             "wallet (check with chain_balance). If the hash is "
                             "already registered to the expected owner (owner, or the "
                             "wallet), it returns the existing record without error. "
@@ -2956,9 +2973,9 @@ def create_server() -> Server:
                 f"(size 'small' for small data).\n"
                 f"4. Poll check_stamp_health every 15 seconds until can_upload is true (up to 2 minutes)\n"
                 f"5. Call upload_data with the data and your stamp_id — save the Swarm reference it returns\n"
-                f"6. Take the data hash: the SHA-256 of the uploaded bytes, or the "
-                f"'SHA-256 of the original bytes' line of download_data on the Swarm "
-                f"reference (use that line for a notary-signed upload)\n"
+                f"6. Take the data hash: the SHA-256 of the uploaded bytes, or, for "
+                f"an unsigned upload, the 'SHA-256 of the original bytes' line of "
+                f"download_data on the Swarm reference. {_NOTARY_DATA_HASH}\n"
                 f"7. After the user's approval, call anchor_hash(swarm_hash="
                 f"<data hash>, storage_ref=<Swarm reference>). The two values "
                 f"must differ.\n"
@@ -3455,6 +3472,9 @@ async def handle_list_stamps(arguments: Dict[str, Any]) -> CallToolResult:
     stamp in gateway order. Hints and _next always use the full list.
     """
     show_all = arguments.get("all", False)
+    if show_all is None:
+        # Some MCP clients send null for an optional parameter they leave unset.
+        show_all = False
     if not isinstance(show_all, bool):
         error_msg = "Validation error: all must be true or false"
         return CallToolResult(
@@ -4122,7 +4142,7 @@ def _describe_download(reference: str, data: bytes) -> Tuple[str, Optional[str]]
             f"📊 File Information:\n"
             f"   Size: {size:,} bytes\n"
             f"   Type: Binary data (not valid UTF-8, so not shown)\n"
-            f"   SHA-256: {hashlib.sha256(data).hexdigest()}\n\n"
+            f"   SHA-256 of the original bytes: {hashlib.sha256(data).hexdigest()}\n\n"
             "💡 This appears to be binary data (images, documents, etc.). "
             "To save it, you would need to write the bytes to a file."
         ), None

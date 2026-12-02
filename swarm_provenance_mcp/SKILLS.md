@@ -101,7 +101,9 @@ The tools use two different 64-character hex values. Do not mix them up.
 - **Data hash**: the SHA-256 of the data. It is the key of an on-chain record. `anchor_hash` registers it (the parameter is named `swarm_hash`, but it takes the data hash), and `verify_hash`, `get_provenance`, `get_provenance_chain`, `record_transform`, `record_merge_transform` and `set_storage_ref` (`data_hash`) take it.
 - **Swarm reference**: the Swarm address that `upload_data` returns (128 characters when encrypted). `download_data` takes it, and so do `storage_ref` in `anchor_hash` and `set_storage_ref`, and `lookup_by_storage_ref`. A `storage_ref` must be 64 characters.
 
-Worked example: `upload_data` returns a Swarm reference. The data hash is the SHA-256 of the bytes you uploaded (the UTF-8 bytes of `data`). `upload_data` does not return it: compute it, or call `download_data` on the Swarm reference and use its `SHA-256 of the original bytes` line. For a notary-signed upload, use that line, because the stored bytes are the signed document. Then call `anchor_hash(swarm_hash=<data hash>, storage_ref=<Swarm reference>)`. The SDK and the dataprovenance app anchor the same way. A record that an older workflow or the Swarm Provenance CLI's `chain anchor` anchored with a Swarm reference as its key can be checked by passing that Swarm reference to `verify_hash`, `get_provenance` or `get_provenance_chain`.
+Worked example: `upload_data` returns a Swarm reference. The data hash is the SHA-256 of the bytes you uploaded (the UTF-8 bytes of `data`). `upload_data` does not return it: compute it, or call `download_data` on the Swarm reference and use its `SHA-256 of the original bytes` line, which is the SHA-256 of the stored bytes; for an unsigned upload those are the bytes you uploaded. Then call `anchor_hash(swarm_hash=<data hash>, storage_ref=<Swarm reference>)`. The SDK and the dataprovenance app anchor the same way: the SHA-256 of the user's original data, never of a wrapper or a signed document.
+
+A notary-signed upload is different. The gateway stores a signed document (your document plus a `signatures` entry), so the `download_data` line is the hash of that stored document, not the data hash. The data hash of a notary-signed upload is the SHA-256 of the `data` field as canonical JSON: Python `json.dumps(data, sort_keys=True, separators=(',', ':'))`, encoded as UTF-8. This is the value the notary signs (its signature entry records it as `data_hash`) and the value the SDK records as `content_hash` for raw documents. This server does not compute it or check the signature entry: compute it yourself, or use the SDK or CLI. The same holds for a document uploaded by the SDK or CLI: its data hash is the document's `content_hash`, not the `download_data` line. A record that an older workflow or the Swarm Provenance CLI's `chain anchor` anchored with a Swarm reference as its key can be checked by passing that Swarm reference to `verify_hash`, `get_provenance` or `get_provenance_chain`.
 
 ### A: Store and Anchor (Basic Provenance)
 
@@ -155,12 +157,7 @@ Chain multiple transformations (e.g., raw → cleaned → anonymized → aggrega
 5. get_provenance_chain       → verify the full lineage tree
 ```
 
-Each argument of `record_transform` and `data_hash` of `set_storage_ref` is the data hash of that version; each `storage_ref` is the Swarm reference that `upload_data` returned for it. Each `set_storage_ref` is a separate chain write with its own quote flow (Workflow F).
-
-```
-```
-
-Each `record_transform` is a separate chain write with its own quote flow. Each step's `new_hash` (a data hash) becomes the next step's `original_hash`. The auto-registration in `record_transform` ensures each intermediate hash is properly linked.
+Each argument of `record_transform` and `data_hash` of `set_storage_ref` is the data hash of that version, and each `storage_ref` is the Swarm reference that `upload_data` returned for it. Each `record_transform` and each `set_storage_ref` is a separate chain write with its own quote flow (Workflow F). Each step's `new_hash` becomes the next step's `original_hash`. The auto-registration in `record_transform` ensures each intermediate hash is properly linked.
 
 ### D: Merge Multiple Sources
 

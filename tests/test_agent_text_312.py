@@ -318,3 +318,36 @@ class TestRegistryManifestTerms:
             plain = text.replace("swarm_hash", "")
             assert not re.search(r"swarm[ _-]hash(?!\w)", plain, re.I), text
         assert entries["anchor_hash"]["description"].startswith("Register a data hash")
+
+
+class TestDownloadAndNotaryDataHash:
+    def test_binary_download_uses_the_same_sha256_label(self):
+        data = b"\xff\xfe\x00binary"
+        summary, fenced = srv._describe_download("a" * 64, data)
+        assert fenced is None
+        expected = srv.hashlib.sha256(data).hexdigest()
+        assert f"   SHA-256 of the original bytes: {expected}\n" in summary
+        assert "   SHA-256: " not in summary
+
+    def test_text_download_label_unchanged(self):
+        summary, _ = srv._describe_download("a" * 64, b'{"a": 1}')
+        assert "SHA-256 of the original bytes: " in summary
+
+    def test_notary_data_hash_is_the_canonical_data_field(self, tools):
+        texts = {
+            "MCP_INSTRUCTIONS": srv.MCP_INSTRUCTIONS,
+            "anchor_hash": tools["anchor_hash"].description,
+            "prompt": _prompt_texts()[("provenance-chain-workflow", True)],
+            "SKILLS.md": SKILLS.read_text(encoding="utf-8"),
+            "README.md": README.read_text(encoding="utf-8"),
+        }
+        for name, text in texts.items():
+            assert "notary-signed upload" in text, name
+            assert "sort_keys=True" in text, name
+            assert "not compute it" in text, name
+            assert "use that line for a notary-signed upload" not in text, name
+            assert "also for a notary-signed upload" not in text, name
+
+    def test_skills_workflow_c_has_no_empty_fence(self):
+        text = SKILLS.read_text(encoding="utf-8")
+        assert "```\n```" not in text

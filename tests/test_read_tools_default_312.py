@@ -393,3 +393,70 @@ class TestChainToolCalledWhileUnavailable:
         assert result.isError
         assert "Chain module not available. Reinstall with: pip install -e ." in text
         assert "turned them off" not in text
+
+
+class TestReadOnlyClientFailureIsRemembered:
+    """A failed build of the read-only client is remembered for
+    READ_ONLY_RETRY_SECONDS, so repeated calls do not ask the RPC again."""
+
+    @pytest.fixture
+    def builds(self, monkeypatch):
+        import types
+
+        import swarm_provenance_mcp.chain.client as chain_client_module
+
+        clock = [1000.0]
+        attempts = []
+        outcome = {"fail": True}
+
+        class _Client:
+            def __init__(self, **kwargs):
+                attempts.append(kwargs)
+                if outcome["fail"]:
+                    raise RuntimeError("RPC refused the chain id check")
+                self._provider = _Provider()
+
+        monkeypatch.setattr(chain_client_module, "ChainClient", _Client)
+        monkeypatch.setattr(
+            srv, "time", types.SimpleNamespace(monotonic=lambda: clock[0])
+        )
+        monkeypatch.setattr(srv, "chain_client", None)
+        return clock, attempts, outcome
+
+    def test_failure_is_cached_within_the_window(self, builds):
+        clock, attempts, _ = builds
+        for _ in range(3):
+            with pytest.raises(RuntimeError, match="chain id check"):
+                srv._chain_reader()
+        assert len(attempts) == 1
+        clock[0] += srv.READ_ONLY_RETRY_SECONDS - 1
+        with pytest.raises(RuntimeError):
+            srv._chain_reader()
+        assert len(attempts) == 1
+
+    def test_retried_after_the_window(self, builds):
+        clock, attempts, outcome = builds
+        with pytest.raises(RuntimeError):
+            srv._chain_reader()
+        clock[0] += srv.READ_ONLY_RETRY_SECONDS + 1
+        outcome["fail"] = False
+        reader = srv._chain_reader()
+        assert len(attempts) == 2
+        # A client that was built is kept, as before.
+        assert srv._chain_reader() is reader
+        assert len(attempts) == 2
+
+    async def test_health_check_asks_once(self, builds, read_mode, monkeypatch):
+        _, attempts, _ = builds
+        texts = []
+        for _ in range(2):
+            with patch("swarm_provenance_mcp.server.gateway_client") as gw:
+                gw.health_check.return_value = {"status": "healthy"}
+                gw.list_stamps.return_value = {"stamps": [], "total_count": 0}
+                result = await call_tool_directly(
+                    srv.create_server(), "health_check", {}
+                )
+            texts.append(result.content[0].text)
+        assert len(attempts) == 1
+        assert texts[0] == texts[1]
+        assert "Chain error: RPC refused the chain id check" in texts[1]

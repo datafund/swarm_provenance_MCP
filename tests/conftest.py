@@ -188,8 +188,10 @@ def _fresh_read_only_chain_client():
     import swarm_provenance_mcp.server as server
 
     server._read_only_client = None
+    server._read_only_failure = None
     yield
     server._read_only_client = None
+    server._read_only_failure = None
 
 
 @pytest.fixture(autouse=True)

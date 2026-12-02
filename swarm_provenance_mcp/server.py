@@ -221,6 +221,12 @@ def _parse_rpc_fallbacks():
 
 _read_only_client = None
 
+# A failed construction of the read-only client: (retry after, on
+# time.monotonic(); the exception). Within that window _chain_reader raises
+# the same error at once instead of asking the RPC again.
+_read_only_failure: Optional[Tuple[float, BaseException]] = None
+READ_ONLY_RETRY_SECONDS = 60.0
+
 
 def _chain_reader():
     """
@@ -228,23 +234,35 @@ def _chain_reader():
     otherwise a read-only client, so reads get the same RPC failover either way.
 
     The read-only client is kept across calls so a switch to a fallback RPC
-    persists instead of every call starting on the degraded primary again.
+    persists instead of every call starting on the degraded primary again. A
+    failed construction is remembered for READ_ONLY_RETRY_SECONDS, so
+    health_check and the read tools return its error at once during that
+    time and try again afterwards.
     """
-    global _read_only_client
+    global _read_only_client, _read_only_failure
     if chain_client:
         return chain_client
     if _read_only_client is not None:
         return _read_only_client
+    if _read_only_failure is not None:
+        retry_after, error = _read_only_failure
+        if time.monotonic() < retry_after:
+            raise error
+        _read_only_failure = None
     from .chain.client import ChainClient
 
-    _read_only_client = ChainClient(
-        chain=settings.chain_name,
-        rpc_url=settings.chain_rpc_url,
-        contract_address=settings.chain_contract_address,
-        explorer_url=settings.chain_explorer_url,
-        rpc_fallbacks=_parse_rpc_fallbacks(),
-        read_only=True,
-    )
+    try:
+        _read_only_client = ChainClient(
+            chain=settings.chain_name,
+            rpc_url=settings.chain_rpc_url,
+            contract_address=settings.chain_contract_address,
+            explorer_url=settings.chain_explorer_url,
+            rpc_fallbacks=_parse_rpc_fallbacks(),
+            read_only=True,
+        )
+    except Exception as e:
+        _read_only_failure = (time.monotonic() + READ_ONLY_RETRY_SECONDS, e)
+        raise
     return _read_only_client
 
 

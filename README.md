@@ -1003,9 +1003,6 @@ uv sync --locked --extra dev
 
 # Run tests
 uv run pytest
-
-# Run with coverage
-pytest --cov=swarm_provenance_mcp
 ```
 
 ### Docker Testing

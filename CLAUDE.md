@@ -40,9 +40,6 @@ swarm-provenance-mcp
 # Run tests
 pytest
 
-# Run tests with coverage
-pytest --cov=swarm_provenance_mcp
-
 # Format code
 black swarm_provenance_mcp/
 

@@ -157,6 +157,82 @@ def _pip_install_problems(command, allowed=frozenset()):
     return problems
 
 
+# uv options that take a value, so the value is not read as the tool name.
+UV_TOOL_VALUE_OPTIONS = {
+    "--from",
+    "--with",
+    "--with-editable",
+    "--with-requirements",
+    "--python",
+    "-p",
+    "--index",
+    "--default-index",
+    "--index-url",
+    "--extra-index-url",
+    "-c",
+    "--constraints",
+    "--overrides",
+    "--env-file",
+    "--cache-dir",
+    "--directory",
+    "--project",
+}
+PINNED_TOOL_RE = re.compile(
+    r"^[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9,._-]*\])?(==|@)[0-9][A-Za-z0-9.+!_-]*$"
+)
+
+
+def _tool_install_problems(command):
+    """Return the tools a `uvx`, `uv tool` or `pipx` command takes unpinned.
+
+    `uvx <tool>` and `uv tool run <tool>` need `<tool>@<version>` or a pinned
+    `--from <name>==<version>`; `uv tool install` needs `<name>==<version>` (or
+    `@<version>`); every `--with` must be pinned. `pipx install` is always
+    reported: it resolves outside the lock.
+    """
+    m = re.search(r"\bpipx\s+install\b(.*)$", command)
+    if m:
+        return [f"pipx install{m.group(1)}".strip()]
+    m = re.search(r"(?:\buvx|\buv\s+tool\s+(run|install))\b(.*)$", command)
+    if not m:
+        return []
+    install = m.group(1) == "install"
+    try:
+        args = shlex.split(m.group(2))
+    except ValueError:
+        return [m.group(2).strip()]
+    problems, positional, has_from = [], [], False
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        name, eq, value = arg.partition("=")
+        if arg in UV_TOOL_VALUE_OPTIONS or (eq and name in UV_TOOL_VALUE_OPTIONS):
+            if not eq:
+                name, value = arg, args[i + 1] if i + 1 < len(args) else ""
+                i += 1
+            if name in ("--from", "--with"):
+                # The --from package names the tool; it is checked here once.
+                has_from = has_from or name == "--from"
+                if not PINNED_TOOL_RE.match(value):
+                    problems.append(f"{name} {value}")
+            i += 1
+            continue
+        if arg.startswith("-"):
+            i += 1
+            continue
+        positional.append(arg)
+        i += 1
+    if not positional:
+        return problems
+    tool = positional[0]
+    if install:
+        if not PINNED_TOOL_RE.match(tool):
+            problems.append(tool)
+    elif not has_from and not PINNED_TOOL_RE.match(tool):
+        problems.append(tool)
+    return problems
+
+
 def _workflow_files():
     return sorted(p for p in WORKFLOWS_DIR.iterdir() if p.suffix in (".yml", ".yaml"))
 
@@ -311,6 +387,33 @@ def test_pip_install_check_finds_unpinned_packages(command, allowed, problems):
     assert _pip_install_problems(command, allowed) == problems
 
 
+@pytest.mark.parametrize(
+    "command, problems",
+    [
+        ("uvx ruff check .", ["ruff"]),
+        ("uvx ruff@0.9.1 check .", []),
+        ("uvx --from pip-audit==2.10.1 pip-audit --locked .", []),
+        ("uvx --from pip-audit pip-audit", ["--from pip-audit"]),
+        ("uvx --from=uv==0.13.14 uv lock --check", []),
+        ("uvx --python 3.12 black --check .", ["black"]),
+        ("uvx --with requests black@24.1.0", ["--with requests"]),
+        ("uv tool run bandit -r src", ["bandit"]),
+        ("uv tool run bandit@1.9.4 -r src", []),
+        ("uv tool install ruff", ["ruff"]),
+        ("uv tool install ruff>=0.9", ["ruff>=0.9"]),
+        ("uv tool install ruff==0.9.1", []),
+        ("uv tool install --python 3.12 ruff==0.9.1", []),
+        ("pipx install ruff", ["pipx install ruff"]),
+        ("pipx install ruff==0.9.1", ["pipx install ruff==0.9.1"]),
+        ("python -m pipx install black", ["pipx install black"]),
+        ("uv sync --locked --extra test", []),
+        ("uv run --no-sync pytest -m slow", []),
+    ],
+)
+def test_tool_install_check_finds_unpinned_tools(command, problems):
+    assert _tool_install_problems(command) == problems
+
+
 def test_run_commands_join_continued_lines():
     job = (
         "    steps:\n"
@@ -332,7 +435,8 @@ def test_run_commands_join_continued_lines():
 def test_no_unpinned_pip_install_in_workflows():
     """No workflow installs a package by a bare name or a version range.
 
-    Test and audit tools come from uv.lock. The exceptions are in
+    Covers `pip install`, `uvx`, `uv tool run`, `uv tool install` and
+    `pipx install`. Test and audit tools come from uv.lock. The exceptions are in
     PIP_ALLOWLIST, each with its reason.
     """
     problems = []
@@ -342,7 +446,9 @@ def test_no_unpinned_pip_install_in_workflows():
             allowed = frozenset(PIP_ALLOWLIST.get((path.name, job), ()))
             for command in _run_commands(body):
                 seen += 1
-                for bad in _pip_install_problems(command, allowed):
+                bad_args = _pip_install_problems(command, allowed)
+                bad_args += _tool_install_problems(command)
+                for bad in bad_args:
                     problems.append(
                         f"{path.name} job {job}: `{command}` installs {bad!r}"
                     )
@@ -445,3 +551,18 @@ def test_dependabot_updates_the_lock():
     m = re.search(r'(?ms)^  - package-ecosystem:\s*"uv"\s*$(.*?)(?=^  - |\Z)', text)
     assert m, "dependabot.yml has no uv entry"
     assert re.search(r'target-branch:\s*"development"', m.group(1))
+
+
+def test_release_step_two_regenerates_the_lock():
+    """A version bump changes the project version that uv.lock records.
+
+    Until `uv lock` runs, `uv sync --locked`, `uv lock --check` and
+    test_lock_matches_pyproject fail, so release step 2 must say to run it.
+    """
+    text = RELEASING.read_text()
+    m = re.search(r"(?ms)^2\. \*\*Set the version.*?(?=^3\. )", text)
+    assert m, "RELEASING.md has no step 2 (Set the version)"
+    step = m.group(0)
+    assert "uv lock" in step, "release step 2 does not say to run `uv lock`"
+    assert UV_VERSION in step
+    assert re.search(r"(?i)by hand", step), "say not to edit uv.lock by hand"

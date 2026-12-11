@@ -20,6 +20,7 @@ No API token is stored anywhere. PyPI trusts the workflow file `publish.yml` run
 2. **Set the version on `development`.** In a pull request into `development`, change the version, for example to `0.3.1`, in all of these places:
 
    - `pyproject.toml` (`version`)
+   - `uv.lock`: after changing the version in `pyproject.toml`, run `uv lock` with uv 0.13.14 (for example `uvx --from uv==0.13.14 uv lock`) and commit `uv.lock`. Do not edit `uv.lock` by hand, even though the `git grep` below finds its version line. Until the lock is regenerated, `uv sync --locked` in CI and `uv lock --check` in the release build fail.
    - `server.json`: the top-level `version`, the `pypi` package `version` and the tag at the end of the `oci` package `identifier`
    - `swarm_provenance_mcp/__init__.py` (`__version__`) and the `default` of `mcp_server_version` in `swarm_provenance_mcp/config.py`
    - `Dockerfile` (`ARG VERSION`), `docker-compose.yml` (`VERSION`) and the `MCP_SERVER_VERSION` line in `.env.example`

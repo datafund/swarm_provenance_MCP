@@ -26,23 +26,24 @@ jobs:
       with:
         python-version: ${{ matrix.python-version }}
 
-    - name: Install dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install -e .
-        pip install pytest pytest-asyncio pytest-mock requests-mock psutil jsonschema
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        version: "0.13.14"
+
+    - name: Install dependencies (from uv.lock)
+      run: uv sync --locked --python ${{ matrix.python-version }} --extra test
 
     - name: Run smoke tests
       run: |
-        pytest tests/test_integration_smoke.py -v --tb=short
+        uv run --no-sync pytest tests/test_integration_smoke.py -v --tb=short
 
     - name: Run schema compliance tests
       run: |
-        pytest tests/test_schema_compliance.py -v --tb=short
+        uv run --no-sync pytest tests/test_schema_compliance.py -v --tb=short
 
     - name: Run security tests
       run: |
-        pytest tests/test_security_safety.py -v --tb=short
+        uv run --no-sync pytest tests/test_security_safety.py -v --tb=short
 
   performance-tests:
     runs-on: ubuntu-latest
@@ -54,15 +55,16 @@ jobs:
       with:
         python-version: '3.11'
 
-    - name: Install dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install -e .
-        pip install pytest pytest-asyncio pytest-mock psutil
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        version: "0.13.14"
+
+    - name: Install dependencies (from uv.lock)
+      run: uv sync --locked --python 3.11 --extra test
 
     - name: Run performance baseline tests
       run: |
-        pytest tests/test_performance_regression.py -v --tb=short --run-performance
+        uv run --no-sync pytest tests/test_performance_regression.py -v --tb=short --run-performance
 
   compatibility-tests:
     runs-on: ubuntu-latest
@@ -78,15 +80,16 @@ jobs:
       with:
         python-version: '3.11'
 
-    - name: Install dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install -e .
-        pip install pytest pytest-asyncio pytest-mock
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        version: "0.13.14"
+
+    - name: Install dependencies (from uv.lock)
+      run: uv sync --locked --python 3.11 --extra test
 
     - name: Test MCP compatibility
       run: |
-        pytest tests/test_integration_smoke.py::TestMCPFrameworkCompatibility -v
+        uv run --no-sync pytest tests/test_integration_smoke.py::TestMCPFrameworkCompatibility -v
 
   integration-tests:
     runs-on: ubuntu-latest
@@ -98,15 +101,16 @@ jobs:
       with:
         python-version: '3.11'
 
-    - name: Install dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install -e .
-        pip install pytest pytest-asyncio pytest-mock requests-mock
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        version: "0.13.14"
+
+    - name: Install dependencies (from uv.lock)
+      run: uv sync --locked --python 3.11 --extra test
 
     - name: Run integration tests (mocked)
       run: |
-        pytest tests/test_integration_smoke.py -v -k "not test_gateway" --tb=short
+        uv run --no-sync pytest tests/test_integration_smoke.py -v -k "not test_gateway" --tb=short
 
     # Uncomment when real gateway integration is needed:
     # - name: Start gateway service
@@ -133,24 +137,31 @@ jobs:
       with:
         python-version: '3.11'
 
-    - name: Install dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install -e .
-        pip install safety bandit pytest pytest-asyncio
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        version: "0.13.14"
 
-    - name: Run safety check
+    - name: Install dependencies (from uv.lock)
+      run: uv sync --locked --python 3.11 --extra test --extra security --group ci
+
+    # Checks every version in uv.lock against known advisories and fails the
+    # job on a finding. The pylock.toml export keeps each package's Python
+    # markers, and pip-audit audits all of its entries, so the versions locked
+    # for other Python versions are checked too. This replaces `safety check`.
+    - name: Audit the locked dependencies (pip-audit)
       run: |
-        safety check || echo "Safety check completed with warnings"
+        mkdir -p "$RUNNER_TEMP/audit"
+        uv export --frozen --all-extras --all-groups --no-emit-project --format pylock.toml -o "$RUNNER_TEMP/audit/pylock.toml"
+        uv run --no-sync pip-audit --locked "$RUNNER_TEMP/audit"
 
     - name: Run bandit security linter
       run: |
-        bandit -r swarm_provenance_mcp/ -f json -o bandit-report.json || true
-        bandit -r swarm_provenance_mcp/ || echo "Bandit scan completed"
+        uv run --no-sync bandit -r swarm_provenance_mcp/ -f json -o bandit-report.json || true
+        uv run --no-sync bandit -r swarm_provenance_mcp/ || echo "Bandit scan completed"
 
     - name: Run custom security tests
       run: |
-        pytest tests/test_security_safety.py -v --tb=short
+        uv run --no-sync pytest tests/test_security_safety.py -v --tb=short
 
     - name: Upload security reports
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -170,21 +181,22 @@ jobs:
       with:
         python-version: '3.11'
 
-    - name: Install test dependencies
-      run: |
-        python -m pip install --upgrade pip
-        # The tests run against the image, but pytest still loads
-        # tests/conftest.py, which imports the package and requests, and the
-        # pyproject.toml config (--strict-config with asyncio_mode needs
-        # pytest-asyncio). Install the package as the other jobs do.
-        pip install -e .
-        pip install pytest pytest-asyncio
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        version: "0.13.14"
+
+    - name: Install test dependencies (from uv.lock)
+      # The tests run against the image, but pytest still loads
+      # tests/conftest.py, which imports the package and requests, and the
+      # pyproject.toml config (--strict-config with asyncio_mode needs
+      # pytest-asyncio). Install the package as the other jobs do.
+      run: uv sync --locked --python 3.11 --extra test
 
     - name: Build Docker image
       run: docker build -t swarm-provenance-mcp:test .
 
     - name: Run Docker tests
-      run: pytest tests/test_docker.py -v --tb=short -m docker
+      run: uv run --no-sync pytest tests/test_docker.py -v --tb=short -m docker
 
   test-results:
     runs-on: ubuntu-latest

@@ -995,12 +995,14 @@ If Claude Desktop doesn't show the Swarm tools:
 
 ### Testing
 
+Development and CI install the exact dependency versions in `uv.lock`. Install [uv](https://docs.astral.sh/uv/) 0.13.14 (the version CI uses), then:
+
 ```bash
-# Install development dependencies
-pip install -e .[dev]
+# Install the package and the development dependencies from uv.lock
+uv sync --locked --extra dev
 
 # Run tests
-pytest
+uv run pytest
 
 # Run with coverage
 pytest --cov=swarm_provenance_mcp
@@ -1060,6 +1062,10 @@ These files count as committed editor settings: `.claude/**/*.json` except `*.lo
 
   Upper bounds are deliberate. Raise one only together with a passing test run
   against the new version.
+
+  The published package keeps these ranges. `uv.lock` pins one exact version
+  of each dependency for development, CI and the Docker image; see
+  [RELEASING.md](RELEASING.md#the-lockfile-uvlock) for how to update it.
 
 - **Development Dependencies**:
   - `pytest`: Testing framework

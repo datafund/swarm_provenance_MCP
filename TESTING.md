@@ -35,7 +35,9 @@ Prevent security vulnerabilities and ensure safe data handling:
 - Input validation and sanitization
 - Error message security
 - Configuration safety
-- Dependency vulnerability tracking
+- Dependency vulnerability tracking: CI runs `pip-audit` on every version in
+  `uv.lock` (the "Security audit" job in `regression_tests.yml`) and fails on
+  a known advisory
 
 ## Running Tests
 
@@ -258,12 +260,17 @@ Review tests when:
 
 #### Test Environment Setup
 ```bash
-# Install test dependencies
-pip install -e ".[test]"
+# Install the test dependencies at the versions in uv.lock, as CI does
+uv sync --locked --extra test
 
 # Or install all dev dependencies
-pip install -e ".[dev]"
+uv sync --locked --extra dev
 ```
+
+CI installs every test and audit tool from `uv.lock`, so a CI run and a
+local run use the same versions. `uv sync --locked` fails when `uv.lock` does
+not match `pyproject.toml`; run `uv lock` and commit the result. See
+`RELEASING.md`, "The lockfile (uv.lock)".
 
 #### Performance Test Failures
 - Check system load during test execution

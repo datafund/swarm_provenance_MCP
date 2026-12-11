@@ -20,9 +20,11 @@ Safe defaults:
 Install the development dependencies, then run these before you propose a change:
 
 ```bash
-pip install -e ".[dev]"
-pytest -m "not integration and not docker"
+uv sync --locked --extra dev
+uv run pytest -m "not integration and not docker"
 ```
+
+The versions come from `uv.lock`. After a change to the dependencies in `pyproject.toml`, run `uv lock` (uv 0.13.14) and commit `uv.lock` too; see `RELEASING.md`.
 
 Run black and ruff on the files you changed (for example `ruff check --select E,F <files>`); see `CLAUDE.md` for the rest.
 

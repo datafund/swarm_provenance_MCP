@@ -23,6 +23,9 @@ pip install -e .
 # Install with development dependencies
 pip install -e .[dev]
 
+# Or, as CI does: the exact versions in uv.lock (uv 0.13.14)
+uv sync --locked --extra dev
+
 # Configure environment
 mkdir -p ~/.config/swarm-provenance-mcp
 cp .env.example ~/.config/swarm-provenance-mcp/.env
@@ -36,9 +39,6 @@ swarm-provenance-mcp
 
 # Run tests
 pytest
-
-# Run tests with coverage
-pytest --cov=swarm_provenance_mcp
 
 # Format code
 black swarm_provenance_mcp/
@@ -157,6 +157,7 @@ Contract version names: in code, "v2" (`_supports_v2`, `supports_transformation_
 - **Data Validation**: Uses `pydantic>=2,<3` and `pydantic-settings>=2,<3` for settings and request validation
 - **Configuration**: Uses `python-dotenv>=1,<2` for environment management
 - **Chain**: Uses `web3>=7,<8`, `eth-account>=0.13,<0.14` and `eth-utils>=5,<6` (bounded: a new release can change signing or hashing)
+- **Lockfile** (`uv.lock`, #329): exact versions with hashes for Python 3.10 and later, all extras and the `ci` dependency group (`pip-audit`, Python 3.11 and later only). The published wheel keeps the ranges. CI installs with `uv sync --locked` (uv 0.13.14, `astral-sh/setup-uv`), so a stale lock fails CI; `publish.yml` runs `uv lock --check`; the `Dockerfile` installs from a `uv export` with `pip install --require-hashes`. Only `install-smoke` installs from the ranges (`pip install .`), on purpose. The security-audit job runs `pip-audit --locked` on a `pylock.toml` export and fails on a finding; `safety` was removed from the `security` extra (it pins `filelock<4`, and the advisory fixes are in 4.x). Run `uv lock` after changing dependencies or the version. `tests/test_lockfile_329.py` checks the lock, the workflows (no unpinned `pip install`), the Dockerfile and Dependabot. How to update: `RELEASING.md`, "The lockfile (uv.lock)"
 - Every third-party import must be declared in `pyproject.toml`, and `mcp`, `web3`, `eth-account`, `eth-utils` and `pydantic-settings` must keep an upper bound; `tests/test_install_and_release_safety.py` enforces both
 
 ### Testing Strategy
@@ -168,7 +169,7 @@ Contract version names: in code, "v2" (`_supports_v2`, `supports_transformation_
 - **User Tests** (`user-tests/`): Live end-to-end UX audit against a real gateway and blockchain (not run in CI). It buys real stamps, so it refuses to start unless `SWARM_GATEWAY_URL` is set in the environment or the env file, and refuses the production gateway unless `SWARM_TEST_ALLOW_PRODUCTION=1` is also set in the environment, not in the env file
 - **Production gateway guard** (`tests/conftest.py`): the test run forces `SWARM_GATEWAY_URL` to `SWARM_TEST_GATEWAY_URL` (default: a closed local port), skips `integration` tests unless `--run-integration` is passed and `performance` tests unless `--run-performance` is passed, and fails any test that sends a request to the production gateway. It fails closed: if `SWARM_TEST_GATEWAY_URL` names the production gateway, pytest stops with a usage error unless `SWARM_TEST_ALLOW_PRODUCTION=1` is also set in the environment, not in the env file. `tests/gateway_guard.py` decides which URLs count as production, and `tests/test_production_gateway_defaults_280.py` checks that no test fixture, `__main__` block or script falls back to production
 - **Release gate**: `.github/workflows/tests.yml` (unit tests, fresh-install stdio smoke, image stdio smoke) runs on PRs to `main`/`development` and is called by `docker-publish.yml` before any push; `scripts/mcp_stdio_smoke.py` is the stdio `initialize` + `tools/list` + `resources/read provenance://skills` check
-- **Pinned workflow actions**: every remote `uses:` in `.github/workflows/` names a full 40-character commit SHA, followed by a `# vX.Y.Z` comment. `tests/test_workflow_action_pins.py` fails on a tag or branch reference. `.github/dependabot.yml` opens weekly update PRs for the pins against `development`. Dependabot reads that file from `main`, so it starts after the next release
+- **Pinned workflow actions**: every remote `uses:` in `.github/workflows/` names a full 40-character commit SHA, followed by a `# vX.Y.Z` comment. `tests/test_workflow_action_pins.py` fails on a tag or branch reference. `.github/dependabot.yml` opens weekly update PRs for the pins, and for `uv.lock`, against `development`. Dependabot reads that file from `main`, so it starts after the next release
 - **Async Support**: Uses `pytest-asyncio` for async test execution
 - **Mocking**: Uses `pytest-mock` and `unittest.mock` for external dependency mocking
 

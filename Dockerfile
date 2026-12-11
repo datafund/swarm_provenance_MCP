@@ -21,8 +21,15 @@ RUN groupadd --gid 1000 mcp \
 
 WORKDIR /app
 
-COPY pyproject.toml README.md LICENSE ./
-RUN pip install --no-cache-dir .
+# The dependencies come from uv.lock: the exact versions CI tested, checked
+# against their hashes. uv only writes the requirements file; pip installs it.
+# The uv image is pinned by version and digest (keep it at the uv version in
+# .github/workflows/tests.yml).
+COPY pyproject.toml uv.lock README.md LICENSE ./
+RUN --mount=from=ghcr.io/astral-sh/uv:0.13.14@sha256:c27ad011934a5ce853963fef628d402706dac38f6621bf9ccdae416e8fb225e8,source=/uv,target=/usr/local/bin/uv \
+    uv export --frozen --no-dev --no-emit-project --format requirements-txt -o /tmp/requirements.txt \
+    && pip install --no-cache-dir --require-hashes -r /tmp/requirements.txt \
+    && rm /tmp/requirements.txt
 
 COPY swarm_provenance_mcp/ swarm_provenance_mcp/
 RUN pip install --no-cache-dir --no-deps .

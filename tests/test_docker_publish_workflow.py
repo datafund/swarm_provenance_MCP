@@ -158,6 +158,8 @@ def test_releases_never_push_at_the_same_time(push_job):
         "one group for every release, not one per tag"
     )
     assert re.search(r"(?m)^      cancel-in-progress: false\s*$", conc.group(1))
+    # The default queue cancels a pending run when another one is queued.
+    assert re.search(r"(?m)^      queue: max\s*$", conc.group(1))
 
 
 # Image tags
@@ -179,7 +181,7 @@ def test_metadata_tag_rules(push_job):
     assert re.search(r"(?m)^\s+type=pep440,pattern=\{\{version\}\}\s*$", meta)
     assert re.search(
         r"(?m)^\s+type=pep440,pattern=\{\{major\}\}\.\{\{minor\}\},"
-        r"enable=\$\{\{ steps\.release\.outputs\.final == 'true' \}\}\s*$",
+        r"enable=\$\{\{ steps\.release\.outputs\.newest_in_series == 'true' \}\}\s*$",
         meta,
     )
     latest = re.findall(r"(?m)^\s+type=raw,value=latest(.*)$", meta)
@@ -198,18 +200,26 @@ def _release_function(push_job):
 
 
 @pytest.mark.parametrize(
-    "tag, existing, final, latest",
+    "tag, existing, final, series, latest",
     [
-        ("v0.4.0", ["v0.3.2", "v0.4.0"], "true", "true"),
-        ("v0.4.0rc1", ["v0.3.2", "v0.4.0rc1"], "false", "false"),
-        ("v0.3.3", ["v0.3.2", "v0.3.3", "v0.4.0"], "true", "false"),
-        ("v0.10.0", ["v0.9.0", "v0.10.0"], "true", "true"),
-        ("v0.4.0", ["v0.4.0", "v0.5.0rc1"], "true", "true"),
-        ("v1.0.0.post1", ["v1.0.0", "v1.0.0.post1"], "false", "false"),
-        ("v0.4.0", ["v0.4.0"], "true", "true"),
+        ("v0.4.0", ["v0.3.2", "v0.4.0"], "true", "true", "true"),
+        ("v0.4.0rc1", ["v0.3.2", "v0.4.0rc1"], "false", "false", "false"),
+        # A backport on an older line moves its major.minor, not latest.
+        ("v0.3.3", ["v0.3.2", "v0.3.3", "v0.4.0"], "true", "true", "false"),
+        # A re-run of an older patch release moves neither.
+        ("v0.3.1", ["v0.3.1", "v0.3.2"], "true", "false", "false"),
+        ("v0.3.1", ["v0.3.1", "v0.3.2", "v0.4.0"], "true", "false", "false"),
+        ("v0.10.0", ["v0.9.0", "v0.10.0"], "true", "true", "true"),
+        ("v0.3.9", ["v0.3.9", "v0.3.10"], "true", "false", "false"),
+        ("v1.3.0", ["v1.3.0", "v11.3.0", "v1.30.0"], "true", "true", "false"),
+        ("v0.4.0", ["v0.4.0", "v0.5.0rc1", "v0.4.1rc1"], "true", "true", "true"),
+        ("v1.0.0.post1", ["v1.0.0", "v1.0.0.post1"], "false", "false", "false"),
+        ("v0.4.0", ["v0.4.0"], "true", "true", "true"),
     ],
 )
-def test_latest_only_for_the_newest_final_tag(push_job, tag, existing, final, latest):
+def test_latest_and_series_only_for_the_newest_final_tag(
+    push_job, tag, existing, final, series, latest
+):
     if shutil.which("bash") is None:
         pytest.skip("bash is not installed")
     call = f'printf "%s\\n" {" ".join(existing)} | release_info {tag}\n'
@@ -219,7 +229,11 @@ def test_latest_only_for_the_newest_final_tag(push_job, tag, existing, final, la
         capture_output=True, text=True, timeout=30,
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.split() == [f"final={final}", f"latest={latest}"]
+    assert result.stdout.split() == [
+        f"final={final}",
+        f"newest_in_series={series}",
+        f"latest={latest}",
+    ]
 
 
 def test_release_step_feeds_the_repository_tags(push_job):
@@ -279,5 +293,7 @@ def test_no_doc_says_main_publishes_the_image(path):
         "sha-<",
         "inside `docker-publish.yml`",
         "at the same\n      # time",
+        "from the same tagged commit and the layer cache",
+        "A queued release waits; it is not cancelled",
     ):
         assert stale not in text, f"{path}: {stale!r}"

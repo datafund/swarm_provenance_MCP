@@ -44,7 +44,7 @@ No API token is stored anywhere. PyPI trusts the workflow file `publish.yml` run
    - Actions > Publish > the run for the tag. The "Publish to PyPI" job waits in the `pypi` environment. Click "Review deployments", select `pypi`, approve.
    - Actions > Build and Publish Docker Image > the run for the tag. The `Tests` workflow runs first (unit tests, fresh-install start, image start). When it passes, the "Push image to GHCR" job waits in the `ghcr` environment. Click "Review deployments", select `ghcr`, approve.
 
-   The approved job rebuilds the image from the tagged commit for amd64 and arm64 and pushes it. It is not the exact image that the `Tests` workflow started, and arm64 is built but not started. It pushes the version tag (`0.3.0`); for a final release also `0.3`, and `latest` when no higher final release exists. A pre-release tag such as `v0.4.0rc1` pushes only `0.4.0rc1`.
+   The approved job rebuilds the image from the tagged commit for amd64 and arm64 and pushes it. It reuses a build cache entry if one is available to the tag (for example from an earlier run of the same tag); otherwise it builds without one. It is not the exact image that the `Tests` workflow started, and arm64 is built but not started. It pushes the version tag (`0.3.0`); for a final release also `0.3` when no higher `0.3.x` final release exists, and `latest` when no higher final release exists. A pre-release tag such as `v0.4.0rc1` pushes only `0.4.0rc1`.
 
    After the PyPI job, the "Publish to MCP Registry" job waits until the new PyPI version and the Docker image exist (up to 30 minutes), then publishes `server.json`. It needs no approval. Approve both deployments within those 30 minutes.
 
@@ -87,7 +87,7 @@ Every build (the pull request "Package check" and the release) runs:
 | PyPI upload fails with "invalid-publisher" or a trusted-publishing error | The PyPI publisher settings do not match. They must be: owner `datafund`, repository `swarm_provenance_MCP`, workflow `publish.yml`, environment `pypi`. Renaming the workflow file or the environment breaks publishing. |
 | The PyPI job waits forever | Nobody approved it. See step 5. |
 | The "Push image to GHCR" job waits forever | Nobody approved it in the `ghcr` environment. See step 5. |
-| `latest` did not move | The tag is a pre-release, or a higher final release tag exists. The job log of "Decide the release tags" shows `final` and `latest`. |
+| `latest` or `0.3` did not move | The tag is a pre-release, or a higher final release tag exists (for `0.3`: a higher `0.3.x`). The job log of "Decide the release tags" shows `final`, `newest_in_series` and `latest`. |
 | "File already exists" on PyPI | That version was published before. PyPI never accepts the same version twice: raise the version and release again. |
 | Registry job: "server.json versions … differ from the tag version" | `server.json` still names the old version. Raise it in all three places (step 2) and release a new version. |
 | Registry job times out waiting for PyPI or the image | The PyPI job or `docker-publish.yml` failed or was not approved. Fix that run; then re-run the failed registry job from the Actions page. |

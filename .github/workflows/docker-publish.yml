@@ -7,10 +7,10 @@
 # - Pushes to main and pull requests do not push an image. tests.yml builds
 #   and starts the image for them (job `image-smoke`).
 #
-# Tags: the version (0.4.0 or 0.4.0rc1), major.minor for a final release
-# (0.4), and `latest` only for a final release that is the newest final
-# v* tag in the repository. A pre-release tag never moves major.minor or
-# `latest`.
+# Tags: the version (0.4.0 or 0.4.0rc1), major.minor (0.4) for a final
+# release that is the newest final release in its major.minor series, and
+# `latest` only for a final release that is the newest final v* tag in the
+# repository. A pre-release tag never moves major.minor or `latest`.
 #
 # Every action is pinned to a full commit SHA; the comment names its release.
 name: Build and Publish Docker Image
@@ -47,10 +47,15 @@ jobs:
       packages: write
 
     # One group for all releases: two tags never push (and move `latest`) at
-    # the same time. A queued release waits; it is not cancelled.
+    # the same time. With the default queue, a newly queued run cancels a run
+    # that is already pending in the group. `queue: max` keeps them: "Up to
+    # 100 jobs or workflow runs can be `pending` in the concurrency group"
+    # (GitHub Docs, workflow syntax, `concurrency`). It cannot be combined
+    # with `cancel-in-progress: true`.
     concurrency:
       group: docker-publish-ghcr
       cancel-in-progress: false
+      queue: max
 
     steps:
       # fetch-depth 0 also fetches every tag, for the `latest` check below.
@@ -75,22 +80,29 @@ jobs:
           echo "${GITHUB_REF_NAME} ($commit) is on main"
 
       # final: the tag is vX.Y.Z with no pre-release or other suffix.
+      # newest_in_series: final, and no higher final tag with the same
+      # major.minor exists (a re-run of v0.3.1 after v0.3.2 leaves `0.3`).
       # latest: final, and no higher final v* tag exists. It runs after the
-      # approval, so a release approved late never moves `latest` back to
-      # an older version.
+      # approval, so a release approved late or re-run never moves `latest`
+      # or major.minor back to an older version.
       - name: Decide the release tags
         id: release
         run: |
           set -euo pipefail
           release_info() {
-            local tag=$1 all newest final=false latest=false
+            local tag=$1 all finals newest newest_series
+            local final=false newest_in_series=false latest=false
             all=$(cat)
-            if [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            if [[ $tag =~ ^v([0-9]+)\.([0-9]+)\.[0-9]+$ ]]; then
               final=true
-              newest=$(printf '%s\n' "$all" | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -n 1)
+              finals=$(printf '%s\n' "$all" | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V)
+              newest=$(printf '%s\n' "$finals" | tail -n 1)
+              newest_series=$(printf '%s\n' "$finals" | { grep -E "^v${BASH_REMATCH[1]}\.${BASH_REMATCH[2]}\." || true; } | tail -n 1)
+              if [ "$newest_series" = "$tag" ]; then newest_in_series=true; fi
               if [ "$newest" = "$tag" ]; then latest=true; fi
             fi
             echo "final=$final"
+            echo "newest_in_series=$newest_in_series"
             echo "latest=$latest"
           }
           git tag -l 'v*' | release_info "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
@@ -121,12 +133,15 @@ jobs:
             latest=false
           tags: |
             type=pep440,pattern={{version}}
-            type=pep440,pattern={{major}}.{{minor}},enable=${{ steps.release.outputs.final == 'true' }}
+            type=pep440,pattern={{major}}.{{minor}},enable=${{ steps.release.outputs.newest_in_series == 'true' }}
             type=raw,value=latest,enable=${{ steps.release.outputs.latest == 'true' }}
 
       # The Tests workflow above built and started an amd64 image from this
       # commit. This step rebuilds it after the approval, for amd64 and arm64,
-      # from the same tagged commit and the layer cache. The pushed images are
+      # from the same tagged commit. It reuses a buildx cache entry (type=gha)
+      # if one is available to this tag, for example from an earlier run of
+      # the same tag; otherwise it builds without one. Nothing else writes
+      # that cache: tests.yml uses a plain docker build. The pushed images are
       # not the exact artifact tested, and arm64 is built but not started.
       - name: Build and push Docker image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0

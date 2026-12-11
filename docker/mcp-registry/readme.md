@@ -30,7 +30,7 @@ The Docker image must be published to GHCR first. It is published only from a re
 
 | Tag pushed | Image tags produced |
 |------------|---------------------|
-| `v1.2.3` (final release) | `1.2.3`, `1.2`, and `latest` if no higher final release exists |
+| `v1.2.3` (final release) | `1.2.3`; `1.2` if no higher `1.2.x` final release exists; `latest` if no higher final release exists |
 | `v1.3.0rc1` (pre-release) | `1.3.0rc1` only |
 
 The image is available at `ghcr.io/datafund/swarm-provenance-mcp:latest`.

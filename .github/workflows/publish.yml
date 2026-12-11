@@ -155,9 +155,10 @@ jobs:
           print(f"server.json names {version} everywhere")
           PY
 
-      # docker-publish.yml builds the image from the same tag at the same
-      # time, and PyPI can take a moment to list a new upload. The registry
-      # rejects a package it cannot find, so wait for both (up to 30 minutes).
+      # docker-publish.yml pushes the image for the same tag once its job is
+      # approved in the `ghcr` environment, and PyPI can take a moment to list
+      # a new upload. The registry rejects a package it cannot find, so wait
+      # for both (up to 30 minutes).
       - name: Wait until the PyPI release and the Docker image exist
         run: |
           set -euo pipefail

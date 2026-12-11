@@ -87,7 +87,7 @@ pytest tests/test_docker.py -v
 
 Tests run automatically on:
 - Every pull request to `main` or `development` (`Tests` workflow: unit tests, fresh-install smoke, image smoke)
-- Every push to `development`; on `main` the same `Tests` workflow runs as the gate inside `docker-publish.yml`
+- Every push to `main` or `development` (`Tests` workflow). It builds and starts the Docker image but never pushes it; `docker-publish.yml` runs the same workflow on a release tag before the approved image push
 - Daily at 2 AM UTC (scheduled)
 - Manual trigger via GitHub Actions
 

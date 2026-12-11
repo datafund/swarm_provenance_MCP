@@ -3,10 +3,10 @@
 One version tag publishes three things:
 
 - the Python package on PyPI, [`swarm-provenance-mcp`](https://pypi.org/project/swarm-provenance-mcp/), through `.github/workflows/publish.yml`
-- the Docker image on GitHub Container Registry, `ghcr.io/datafund/swarm-provenance-mcp`, through `.github/workflows/docker-publish.yml`
+- the Docker image on GitHub Container Registry, `ghcr.io/datafund/swarm-provenance-mcp`, through `.github/workflows/docker-publish.yml`. Only a release tag publishes the image; pushes to `main` build and start it in the `Tests` workflow without pushing it
 - the listing `io.github.datafund/swarm-provenance-mcp` in the official [MCP Registry](https://registry.modelcontextprotocol.io), from `server.json`, through the "Publish to MCP Registry" job in `publish.yml` (after the PyPI job)
 
-No API token is stored anywhere. PyPI trusts the workflow file `publish.yml` running in the GitHub environment `pypi` (trusted publishing). The MCP Registry trusts the workflow's GitHub identity (OIDC) for names under `io.github.datafund/`.
+No API token is stored anywhere. PyPI trusts the workflow file `publish.yml` running in the GitHub environment `pypi` (trusted publishing). The image push uses the workflow's own `GITHUB_TOKEN` in the GitHub environment `ghcr`. The MCP Registry trusts the workflow's GitHub identity (OIDC) for names under `io.github.datafund/`.
 
 ## Release steps
 
@@ -24,7 +24,7 @@ No API token is stored anywhere. PyPI trusts the workflow file `publish.yml` run
    - `server.json`: the top-level `version`, the `pypi` package `version` and the tag at the end of the `oci` package `identifier`
    - `swarm_provenance_mcp/__init__.py` (`__version__`) and the `default` of `mcp_server_version` in `swarm_provenance_mcp/config.py`
    - `Dockerfile` (`ARG VERSION`), `docker-compose.yml` (`VERSION`) and the `MCP_SERVER_VERSION` line in `.env.example`
-   - the examples in `README.md` (Docker build), `CLAUDE.md` (`MCP_SERVER_VERSION` default) and `docker/mcp-registry/readme.md` (tag commands)
+   - the examples in `README.md` (Docker build), `CLAUDE.md` (`MCP_SERVER_VERSION` default) and `docker/mcp-registry/readme.md` (pin example)
 
    Find them with `git grep -n -F "<old version>"`. `tests/test_publish.py` fails when `server.json` and `pyproject.toml` disagree. The pull request's "Package check" builds the package and runs the same checks as the release.
 
@@ -40,7 +40,14 @@ No API token is stored anywhere. PyPI trusts the workflow file `publish.yml` run
 
    Only maintainers can create `v*` tags (ruleset "Release tags").
 
-5. **Approve the PyPI publish.** In GitHub, open Actions > Publish > the run for the tag. The "Publish to PyPI" job waits for a required reviewer of the `pypi` environment. Click "Review deployments", select `pypi`, approve. After it, the "Publish to MCP Registry" job waits until the new PyPI version and the Docker image exist (up to 30 minutes), then publishes `server.json`. It needs no approval.
+5. **Approve the PyPI publish and the image push.** The tag starts two workflow runs, and each waits for a required reviewer:
+
+   - Actions > Publish > the run for the tag. The "Publish to PyPI" job waits in the `pypi` environment. Click "Review deployments", select `pypi`, approve.
+   - Actions > Build and Publish Docker Image > the run for the tag. The `Tests` workflow runs first (unit tests, fresh-install start, image start). When it passes, the "Push image to GHCR" job waits in the `ghcr` environment. Click "Review deployments", select `ghcr`, approve.
+
+   The approved job rebuilds the image from the tagged commit for amd64 and arm64 and pushes it. It reuses a build cache entry if one is available to the tag (for example from an earlier run of the same tag); otherwise it builds without one. It is not the exact image that the `Tests` workflow started, and arm64 is built but not started. It pushes the version tag (`0.3.0`); for a final release also `0.3` when no higher `0.3.x` final release exists, and `latest` when no higher final release exists. A pre-release tag such as `v0.4.0rc1` pushes only `0.4.0rc1`.
+
+   After the PyPI job, the "Publish to MCP Registry" job waits until the new PyPI version and the Docker image exist (up to 30 minutes), then publishes `server.json`. It needs no approval. Approve both deployments within those 30 minutes.
 
 6. **Check the result.**
 
@@ -49,6 +56,11 @@ No API token is stored anywhere. PyPI trusts the workflow file `publish.yml` run
    # starts the published package and asks it for its tool list (no gateway needed)
    SWARM_GATEWAY_URL=http://127.0.0.1:9 python scripts/mcp_stdio_smoke.py -- uvx swarm-provenance-mcp@0.3.0
    docker pull ghcr.io/datafund/swarm-provenance-mcp:0.3.0
+   # for a final release: latest names the same image (the same digest)
+   docker buildx imagetools inspect ghcr.io/datafund/swarm-provenance-mcp:0.3.0 | grep Digest
+   docker buildx imagetools inspect ghcr.io/datafund/swarm-provenance-mcp:latest | grep Digest
+   # starts the published image and asks it for its tool list
+   python scripts/mcp_stdio_smoke.py -- docker run -i --rm -e SWARM_GATEWAY_URL=http://127.0.0.1:9 ghcr.io/datafund/swarm-provenance-mcp:0.3.0
    # the registry listing shows the new version
    curl -s "https://registry.modelcontextprotocol.io/v0/servers?search=io.github.datafund/swarm-provenance-mcp"
    ```
@@ -72,9 +84,11 @@ Every build (the pull request "Package check" and the release) runs:
 | Symptom | Cause and fix |
 |---|---|
 | "tag vX.Y.Z does not match the built version" | `version` in `pyproject.toml` differs from the tag. Delete the tag (a maintainer can), fix the version through steps 2 and 3, tag again. |
-| "is not on main; only tags on main are published" | The tag points at a commit that is not on `main`. Tag `origin/main` instead. |
+| "is not on main; only tags on main are published" | The tag points at a commit that is not on `main`. The PyPI build and the image job both check this. Tag `origin/main` instead. |
 | PyPI upload fails with "invalid-publisher" or a trusted-publishing error | The PyPI publisher settings do not match. They must be: owner `datafund`, repository `swarm_provenance_MCP`, workflow `publish.yml`, environment `pypi`. Renaming the workflow file or the environment breaks publishing. |
 | The PyPI job waits forever | Nobody approved it. See step 5. |
+| The "Push image to GHCR" job waits forever | Nobody approved it in the `ghcr` environment. See step 5. |
+| `latest` or `0.3` did not move | The tag is a pre-release, or a higher final release tag exists on `main` (for `0.3`: a higher `0.3.x`). Tags that are not on `main` do not count. The job log of "Decide the release tags" shows `final`, `newest_in_series` and `latest`. |
 | "File already exists" on PyPI | That version was published before. PyPI never accepts the same version twice: raise the version and release again. |
 | Registry job: "server.json versions … differ from the tag version" | `server.json` still names the old version. Raise it in all three places (step 2) and release a new version. |
 | Registry job times out waiting for PyPI or the image | The PyPI job or `docker-publish.yml` failed or was not approved. Fix that run; then re-run the failed registry job from the Actions page. |
@@ -90,6 +104,7 @@ Recorded so it can be checked or redone:
 1. **PyPI:** a trusted publisher for project `swarm-provenance-mcp` with owner `datafund`, repository `swarm_provenance_MCP`, workflow `publish.yml`, environment `pypi`. The same on TestPyPI with environment `testpypi`.
 2. **GitHub environments** (Settings > Environments):
    - `pypi`: required reviewer, deployments only from tags matching `v*.*.*`
+   - `ghcr`: required reviewer, deployments only from tags matching `v*.*.*`. Create it before the first release tag that runs the new `docker-publish.yml`: if it does not exist, GitHub creates it on first use without a reviewer, and the image is pushed without approval.
    - `testpypi`: no rules
 3. **Tag ruleset** (Settings > Rules > Rulesets): "Release tags" on `refs/tags/v*`, restricting creation, update and deletion; only repository admins bypass it.
 4. **MCP Registry:** nothing to set up. The name `io.github.datafund/swarm-provenance-mcp` is proven by the workflow's GitHub identity, the `mcp-name:` line in `README.md` and the image label in the `Dockerfile`. The publisher binary is pinned in `publish.yml` (`MCP_PUBLISHER_VERSION`); raise it deliberately.

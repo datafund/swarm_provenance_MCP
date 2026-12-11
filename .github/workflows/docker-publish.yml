@@ -1,11 +1,26 @@
+# Publishes ghcr.io/datafund/swarm-provenance-mcp from a release tag only.
+#
+# - A pushed tag vX.Y.Z on a commit that is on main runs the Tests workflow
+#   (unit tests, fresh-install start, image start). When it passes, the
+#   "Push image to GHCR" job waits for a required reviewer of the GitHub
+#   environment `ghcr`, then builds and pushes the image.
+# - Pushes to main and pull requests do not push an image. tests.yml builds
+#   and starts the image for them (job `image-smoke`).
+#
+# Tags: the version (0.4.0 or 0.4.0rc1), major.minor for a final release
+# (0.4), and `latest` only for a final release that is the newest final
+# v* tag in the repository. A pre-release tag never moves major.minor or
+# `latest`.
+#
+# Every action is pinned to a full commit SHA; the comment names its release.
 name: Build and Publish Docker Image
 
 on:
   push:
-    branches: [ main ]
-    tags:
-      - "v*"
-  workflow_dispatch:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
 
 env:
   REGISTRY: ghcr.io
@@ -20,44 +35,72 @@ jobs:
     uses: ./.github/workflows/tests.yml
 
   build-and-push:
+    name: Push image to GHCR
     needs: tests
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    environment:
+      name: ghcr
+      url: https://github.com/datafund/swarm_provenance_MCP/pkgs/container/swarm-provenance-mcp
     permissions:
       contents: read
       packages: write
 
+    # One group for all releases: two tags never push (and move `latest`) at
+    # the same time. A queued release waits; it is not cancelled.
     concurrency:
-      group: docker-publish-${{ github.ref }}
-      cancel-in-progress: true
+      group: docker-publish-ghcr
+      cancel-in-progress: false
 
     steps:
+      # fetch-depth 0 also fetches every tag, for the `latest` check below.
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Catches a tag pushed on the wrong commit, as publish.yml does. Not a
+      # security boundary: the gates are the `ghcr` environment's required
+      # reviewers and the tag ruleset.
+      - name: Check that the tagged commit is on main
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          commit=$(git rev-parse "${GITHUB_REF}^{commit}")
+          if ! git merge-base --is-ancestor "$commit" origin/main; then
+            echo "::error::${GITHUB_REF_NAME} ($commit) is not on main; only tags on main are published"
+            exit 1
+          fi
+          echo "${GITHUB_REF_NAME} ($commit) is on main"
+
+      # final: the tag is vX.Y.Z with no pre-release or other suffix.
+      # latest: final, and no higher final v* tag exists. It runs after the
+      # approval, so a release approved late never moves `latest` back to
+      # an older version.
+      - name: Decide the release tags
+        id: release
+        run: |
+          set -euo pipefail
+          release_info() {
+            local tag=$1 all newest final=false latest=false
+            all=$(cat)
+            if [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              final=true
+              newest=$(printf '%s\n' "$all" | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -n 1)
+              if [ "$newest" = "$tag" ]; then latest=true; fi
+            fi
+            echo "final=$final"
+            echo "latest=$latest"
+          }
+          git tag -l 'v*' | release_info "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
 
       - name: Set up QEMU (for multi-platform builds)
         uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      # The smoke test runs on a local amd64 build. The push step below rebuilds
-      # for amd64 and arm64 from the same commit and layer cache; the pushed
-      # images are not the exact artifact tested, and arm64 is not started.
-      - name: Build image for the smoke test (amd64, not pushed)
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          platforms: linux/amd64
-          load: true
-          push: false
-          tags: swarm-provenance-mcp:smoke
-          cache-from: type=gha
-
-      - name: Smoke test the image (stdio initialize + tools/list)
-        run: |
-          python3 scripts/mcp_stdio_smoke.py -- \
-            docker run -i --rm -e SWARM_GATEWAY_URL=http://127.0.0.1:9 \
-            swarm-provenance-mcp:smoke
 
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -66,17 +109,25 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Release tags are PEP 440 (check_dist.py requires tag == "v" + the
+      # package version, for example v0.4.0rc1), which type=semver does not
+      # parse, so the rules use type=pep440.
       - name: Extract metadata (tags, labels)
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          flavor: |
+            latest=false
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=sha,prefix=sha-,format=short
+            type=pep440,pattern={{version}}
+            type=pep440,pattern={{major}}.{{minor}},enable=${{ steps.release.outputs.final == 'true' }}
+            type=raw,value=latest,enable=${{ steps.release.outputs.latest == 'true' }}
 
+      # The Tests workflow above built and started an amd64 image from this
+      # commit. This step rebuilds it after the approval, for amd64 and arm64,
+      # from the same tagged commit and the layer cache. The pushed images are
+      # not the exact artifact tested, and arm64 is built but not started.
       - name: Build and push Docker image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:

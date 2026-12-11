@@ -1,11 +1,12 @@
 name: Tests
 
-# Required check for PRs to main and development, and the gate in front of
-# every image publish. Pushes to main are not listed here: docker-publish.yml
-# runs on them and calls this workflow, so it would otherwise run twice.
+# Required check for PRs to main and development, and for pushes to both.
+# It builds and starts the Docker image (image-smoke) but never pushes it.
+# docker-publish.yml calls this workflow on a release tag, before the image
+# is pushed to GHCR.
 on:
   push:
-    branches: [ development ]
+    branches: [ main, development ]
   pull_request:
     branches: [ main, development ]
   workflow_call:

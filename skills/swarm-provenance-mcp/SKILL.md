@@ -74,7 +74,7 @@ The server needs outbound HTTPS. If it runs in a sandbox with an egress allowlis
 - The chain RPC, when a chain tool or `health_check` runs (the read-only chain tools are on by default; `CHAIN_ENABLED=false` turns them off). On `base-sepolia` (the default): the RPC `sepolia.base.org` and its fallbacks `base-sepolia-rpc.publicnode.com`, `base-sepolia.drpc.org` and `base-sepolia.gateway.tenderly.co`. The server tries them in that order. With `CHAIN_NAME=base`: `mainnet.base.org`, `base-rpc.publicnode.com` and `base.drpc.org`. `CHAIN_RPC_URL` replaces the primary RPC; set alone, it also drops the preset fallbacks, so the server calls only that host. `CHAIN_RPC_URLS` (comma-separated) replaces the fallbacks; set alone, the preset primary stays first. Set both, and the server calls `CHAIN_RPC_URL`, then the `CHAIN_RPC_URLS` hosts in order.
 - `pypi.org`: `health_check` asks it whether a newer release exists. It waits at most 3 seconds in total (DNS, connect and the answer), then goes on without it; the answer is kept for a day, a failure for an hour. Only final releases are compared, so a development or release-candidate build gets no notice. `UPDATE_CHECK=false` turns this off. `uvx` also needs access to PyPI the first time it runs the package.
 
-With Docker (the image is on GitHub Container Registry only, so keep the `ghcr.io/` prefix; `latest` is built from `main`):
+With Docker (the image is on GitHub Container Registry only, so keep the `ghcr.io/` prefix; `latest` is the newest final release):
 
 ```bash
 docker pull ghcr.io/datafund/swarm-provenance-mcp:latest

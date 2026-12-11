@@ -140,6 +140,8 @@ docker pull ghcr.io/datafund/swarm-provenance-mcp:latest
 docker run -i --rm ghcr.io/datafund/swarm-provenance-mcp
 ```
 
+The image is published only from release tags. `latest` is the newest final release; to pin a release, use its version, `ghcr.io/datafund/swarm-provenance-mcp:<version>`, for example `:0.3.2`.
+
 **Build from source:**
 ```bash
 docker build -t swarm-provenance-mcp .

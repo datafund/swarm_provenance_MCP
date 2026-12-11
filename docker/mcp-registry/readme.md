@@ -26,18 +26,12 @@ To submit this server to the Docker MCP Registry:
 
 ## Prerequisites
 
-The Docker image must be published to GHCR first. The image is **automatically rebuilt** on every push to `main` and on version tags:
+The Docker image must be published to GHCR first. It is published only from a release tag, after a maintainer approves the push in the `ghcr` environment (see `RELEASING.md`). Pushes to `main` build and test the image but do not publish it.
 
-| Trigger | Tags produced |
-|---------|---------------|
-| Push to `main` | `latest`, `sha-<7char>` |
-| Tag `v1.2.3` | `1.2.3`, `1.2`, `latest`, `sha-<7char>` |
-
-```bash
-# Force a publish via version tag
-git tag v0.3.2
-git push origin v0.3.2
-```
+| Tag pushed | Image tags produced |
+|------------|---------------------|
+| `v1.2.3` (final release) | `1.2.3`, `1.2`, and `latest` if no higher final release exists |
+| `v1.3.0rc1` (pre-release) | `1.3.0rc1` only |
 
 The image is available at `ghcr.io/datafund/swarm-provenance-mcp:latest`.
-Pin a specific build with `ghcr.io/datafund/swarm-provenance-mcp:sha-<commit>`.
+Pin a release with its version, `ghcr.io/datafund/swarm-provenance-mcp:<version>`, for example `:0.3.2`.

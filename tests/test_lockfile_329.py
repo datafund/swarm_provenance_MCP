@@ -29,11 +29,26 @@ DOCKERFILE = REPO_ROOT / "Dockerfile"
 DEPENDABOT = REPO_ROOT / ".github" / "dependabot.yml"
 RELEASING = REPO_ROOT / "RELEASING.md"
 
-# The uv release that made uv.lock. CI, the Dockerfile and RELEASING.md use
-# the same version, so a lock made locally and the CI check agree.
+# The uv release that made uv.lock. CI, the Dockerfile and the docs use the
+# same version, so a lock made locally and the CI check agree.
 UV_VERSION = "0.13.14"
-SETUP_UV = "astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2"
-PIP_AUDIT = "pip-audit==2.10.1"
+# The setup-uv SHA and version comment are left to Dependabot;
+# test_workflow_action_pins.py checks the pin itself.
+SETUP_UV_RE = re.compile(r"astral-sh/setup-uv@[0-9a-f]{40} # v\d+\.\d+\.\d+")
+# Any exact pin, so a Dependabot update of the `ci` group keeps passing.
+PIP_AUDIT_RE = re.compile(r"^pip-audit==\d+(\.\d+)*$")
+# Files that name the uv version (uv.lock does not). RELEASING.md lists them.
+UV_VERSION_FILES = [
+    "Dockerfile",
+    ".github/workflows/tests.yml",
+    ".github/workflows/regression_tests.yml",
+    ".github/workflows/publish.yml",
+    "README.md",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "RELEASING.md",
+    "tests/test_lockfile_329.py",
+]
 
 # Jobs that install the package and its test tools: all of them use the lock.
 LOCKED_JOBS = {
@@ -463,7 +478,7 @@ def _workflow_job(workflow, job):
 
 
 def _uses_setup_uv(body):
-    assert SETUP_UV in body, "install uv with the pinned setup-uv action"
+    assert SETUP_UV_RE.search(body), "install uv with the pinned setup-uv action"
     assert re.search(
         rf'^\s*version:\s*"{re.escape(UV_VERSION)}"\s*$', body, re.M
     ), f'pin the uv version: `version: "{UV_VERSION}"`'
@@ -515,8 +530,8 @@ def test_security_audit_runs_pip_audit_on_the_lock():
     assert "continue-on-error" not in body
     groups = _load_toml(PYPROJECT).get("dependency-groups", {})
     assert any(
-        d.split(";")[0].strip() == PIP_AUDIT for d in groups.get("ci", [])
-    ), f"pin {PIP_AUDIT} in the `ci` dependency group"
+        PIP_AUDIT_RE.match(d.split(";")[0].strip()) for d in groups.get("ci", [])
+    ), "pin pip-audit with `==` in the `ci` dependency group"
     # safety is replaced by pip-audit (maintainer decision on #329): safety
     # pins filelock below 4.0, and every advisory fix for filelock is in 4.x.
     extras = _load_toml(PYPROJECT)["project"]["optional-dependencies"]
@@ -566,3 +581,30 @@ def test_release_step_two_regenerates_the_lock():
     assert "uv lock" in step, "release step 2 does not say to run `uv lock`"
     assert UV_VERSION in step
     assert re.search(r"(?i)by hand", step), "say not to edit uv.lock by hand"
+
+
+def test_every_uv_version_reference_agrees():
+    """Every place that names the uv version names UV_VERSION.
+
+    RELEASING.md lists these places for a move to another uv version.
+    """
+    patterns = [
+        r"setup-uv@[0-9a-f]{40}[^\n]*\n\s*with:\n\s*version:\s*\"([\d.]+)\"",
+        r"ghcr\.io/astral-sh/uv:([\d.]+)",
+        r"\buv(?:==| )(\d+\.\d+\.\d+)\b",
+        r"\[uv\]\([^)]*\) (\d+\.\d+\.\d+)",
+        r'^UV_VERSION = "([\d.]+)"',
+    ]
+    found = {}
+    for name in UV_VERSION_FILES:
+        text = (REPO_ROOT / name).read_text()
+        versions = set()
+        for pattern in patterns:
+            versions.update(re.findall(pattern, text, re.M))
+        assert versions, f"{name} names no uv version; update UV_VERSION_FILES"
+        found[name] = versions
+    wrong = {n: v for n, v in found.items() if v != {UV_VERSION}}
+    assert not wrong, f"uv versions other than {UV_VERSION}: {wrong}"
+    releasing = RELEASING.read_text()
+    for name in UV_VERSION_FILES:
+        assert f"`{name}`" in releasing, f"RELEASING.md does not list {name}"

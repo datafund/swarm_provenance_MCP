@@ -1011,7 +1011,7 @@ Requires Docker daemon to be running:
 
 ```bash
 # Run all Docker tests (builds image, tests MCP protocol, tool calls)
-pytest tests/test_docker.py -v -m docker
+uv run pytest tests/test_docker.py -v -m docker
 
 # Verify manually
 docker build -t swarm-provenance-mcp .

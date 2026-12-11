@@ -11,9 +11,11 @@ regular expressions, as tests/test_workflow_action_pins.py does. The
 workflows use block-style YAML only.
 """
 
+import os
 import re
 import shutil
 import subprocess
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -236,13 +238,61 @@ def test_latest_and_series_only_for_the_newest_final_tag(
     ]
 
 
-def test_release_step_feeds_the_repository_tags(push_job):
+def test_release_step_feeds_only_tags_on_main(push_job):
     feed = (
-        r"""git tag -l ['"]v\*['"] \| """
+        r"""git tag -l --merged origin/main ['"]v\*['"] \| """
         r"""release_info "\$GITHUB_REF_NAME" >> "\$GITHUB_OUTPUT\""""
     )
     assert re.search(feed, push_job)
     assert re.search(r"(?m)^\s+id: release\s*$", push_job)
+    # origin/main is fetched (and the tag checked against it) before.
+    fetch = push_job.index("+refs/heads/main:refs/remotes/origin/main")
+    check = push_job.index("merge-base --is-ancestor")
+    assert fetch < check < push_job.index("id: release")
+
+
+def _release_step_script(push_job):
+    match = re.search(
+        r"(?ms)^        id: release\n        run: \|\n(.*?)(?=^\n|^      - )", push_job
+    )
+    assert match, "no run block in the release step"
+    return textwrap.dedent(match.group(1))
+
+
+def test_release_step_ignores_final_tags_off_main(push_job, tmp_path):
+    """Runs the step's script in a repository where v0.5.0 is on another branch."""
+    if shutil.which("bash") is None or shutil.which("git") is None:
+        pytest.skip("bash or git is not installed")
+
+    def git(*args):
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+             "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *args],
+            cwd=tmp_path, check=True, capture_output=True, timeout=30,
+        )
+
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "one")
+    git("tag", "v0.4.0")
+    git("checkout", "-q", "-b", "side")
+    git("commit", "-q", "--allow-empty", "-m", "side")
+    git("tag", "v0.5.0")
+    git("checkout", "-q", "-")
+    git("commit", "-q", "--allow-empty", "-m", "two")
+    git("tag", "v0.4.1")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+    output = tmp_path / "github_output"
+    result = subprocess.run(
+        ["bash", "-c", _release_step_script(push_job)],
+        cwd=tmp_path, capture_output=True, text=True, timeout=30,
+        env={"PATH": os.environ["PATH"], "GITHUB_REF_NAME": "v0.4.1",
+             "GITHUB_OUTPUT": str(output)},
+    )
+    assert result.returncode == 0, result.stderr
+    assert output.read_text().split() == [
+        "final=true", "newest_in_series=true", "latest=true",
+    ]
 
 
 def test_every_action_is_pinned(workflow):

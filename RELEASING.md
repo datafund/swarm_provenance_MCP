@@ -87,7 +87,7 @@ Every build (the pull request "Package check" and the release) runs:
 | PyPI upload fails with "invalid-publisher" or a trusted-publishing error | The PyPI publisher settings do not match. They must be: owner `datafund`, repository `swarm_provenance_MCP`, workflow `publish.yml`, environment `pypi`. Renaming the workflow file or the environment breaks publishing. |
 | The PyPI job waits forever | Nobody approved it. See step 5. |
 | The "Push image to GHCR" job waits forever | Nobody approved it in the `ghcr` environment. See step 5. |
-| `latest` or `0.3` did not move | The tag is a pre-release, or a higher final release tag exists (for `0.3`: a higher `0.3.x`). The job log of "Decide the release tags" shows `final`, `newest_in_series` and `latest`. |
+| `latest` or `0.3` did not move | The tag is a pre-release, or a higher final release tag exists on `main` (for `0.3`: a higher `0.3.x`). Tags that are not on `main` do not count. The job log of "Decide the release tags" shows `final`, `newest_in_series` and `latest`. |
 | "File already exists" on PyPI | That version was published before. PyPI never accepts the same version twice: raise the version and release again. |
 | Registry job: "server.json versions … differ from the tag version" | `server.json` still names the old version. Raise it in all three places (step 2) and release a new version. |
 | Registry job times out waiting for PyPI or the image | The PyPI job or `docker-publish.yml` failed or was not approved. Fix that run; then re-run the failed registry job from the Actions page. |

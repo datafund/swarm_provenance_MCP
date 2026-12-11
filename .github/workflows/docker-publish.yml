@@ -85,6 +85,10 @@ jobs:
       # latest: final, and no higher final v* tag exists. It runs after the
       # approval, so a release approved late or re-run never moves `latest`
       # or major.minor back to an older version.
+      # Only tags on main count (--merged origin/main; the step above fetched
+      # origin/main and checked that this tag is on it). A final tag on
+      # another branch is never published, so it must not hold back `latest`
+      # or major.minor.
       - name: Decide the release tags
         id: release
         run: |
@@ -105,7 +109,7 @@ jobs:
             echo "newest_in_series=$newest_in_series"
             echo "latest=$latest"
           }
-          git tag -l 'v*' | release_info "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+          git tag -l --merged origin/main 'v*' | release_info "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
 
       - name: Set up QEMU (for multi-platform builds)

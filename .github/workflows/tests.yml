@@ -33,17 +33,22 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
+      # The exact versions in uv.lock. --locked fails when uv.lock does not
+      # match pyproject.toml.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.14"
+
       - name: Install package with test dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[test]"
+        run: uv sync --locked --python ${{ matrix.python-version }} --extra test
 
       - name: Run tests (no Docker, no live gateway)
-        run: pytest -m "not docker"
+        run: uv run --no-sync pytest -m "not docker"
 
   install-smoke:
     # A fresh, non-editable install with only the declared dependencies must
-    # start and answer tools/list.
+    # start and answer tools/list. It installs from the version ranges in
+    # pyproject.toml, not from uv.lock, because that is what a user gets.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

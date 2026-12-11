@@ -20,6 +20,7 @@ No API token is stored anywhere. PyPI trusts the workflow file `publish.yml` run
 2. **Set the version on `development`.** In a pull request into `development`, change the version, for example to `0.3.1`, in all of these places:
 
    - `pyproject.toml` (`version`)
+   - `uv.lock`: after changing the version in `pyproject.toml`, run `uv lock` with uv 0.13.14 (for example `uvx --from uv==0.13.14 uv lock`) and commit `uv.lock`. Do not edit `uv.lock` by hand, even though the `git grep` below finds its version line. Until the lock is regenerated, `uv sync --locked` in CI and `uv lock --check` in the release build fail.
    - `server.json`: the top-level `version`, the `pypi` package `version` and the tag at the end of the `oci` package `identifier`
    - `swarm_provenance_mcp/__init__.py` (`__version__`) and the `default` of `mcp_server_version` in `swarm_provenance_mcp/config.py`
    - `Dockerfile` (`ARG VERSION`), `docker-compose.yml` (`VERSION`) and the `MCP_SERVER_VERSION` line in `.env.example`
@@ -107,3 +108,20 @@ Recorded so it can be checked or redone:
    - `testpypi`: no rules
 3. **Tag ruleset** (Settings > Rules > Rulesets): "Release tags" on `refs/tags/v*`, restricting creation, update and deletion; only repository admins bypass it.
 4. **MCP Registry:** nothing to set up. The name `io.github.datafund/swarm-provenance-mcp` is proven by the workflow's GitHub identity, the `mcp-name:` line in `README.md` and the image label in the `Dockerfile`. The publisher binary is pinned in `publish.yml` (`MCP_PUBLISHER_VERSION`); raise it deliberately.
+
+## The lockfile (uv.lock)
+
+`pyproject.toml` declares version ranges, and the published wheel keeps them. `uv.lock` records one exact version, with hashes, of every dependency for Python 3.10 and later, including the `dev`, `test` and `security` extras and the `ci` dependency group. CI, local development and the Docker image install from it, so two runs of the same commit get the same packages.
+
+- uv version: 0.13.14. CI installs it with `astral-sh/setup-uv` (`version: "0.13.14"`), and the `Dockerfile` takes `uv` from the image `ghcr.io/astral-sh/uv:0.13.14`, pinned by digest. Make the lock with the same version (for example `uvx --from uv==0.13.14 uv lock`). To move to another uv version, change it everywhere at once: `git grep -n -F <old version> -- ':!uv.lock'` finds every place. They are the `version:` line of each setup-uv step in `.github/workflows/tests.yml`, `.github/workflows/regression_tests.yml` and `.github/workflows/publish.yml`; the uv image tag and its digest in `Dockerfile`; the setup instructions in `README.md`, `AGENTS.md` and `CLAUDE.md`; this file, `RELEASING.md`; and the `UV_VERSION` constant in `tests/test_lockfile_329.py`. Then run `uv lock` with the new version and commit `uv.lock`. `tests/test_lockfile_329.py` fails while these places disagree. Dependabot updates the setup-uv action, not the uv version it installs.
+- After any change to the dependencies or the extras in `pyproject.toml`, and after a version bump (release step 2), run `uv lock` and commit `uv.lock` in the same pull request. `uv sync --locked` in CI, `uv lock --check` in the release build and `tests/test_lockfile_329.py` fail while `uv.lock` does not match `pyproject.toml`.
+- To update one dependency within its range: `uv lock --upgrade-package <name>`. To update all of them:
+
+  ```bash
+  uv lock --upgrade
+  ```
+
+  Run the tests on the result before you merge it. Dependabot (`uv` entry in `.github/dependabot.yml`) opens these updates against `development` every week.
+- The release build: `publish.yml` runs `uv lock --check` before it builds the package, and builds the wheel and the sdist with the pinned `build` and `twine`. The Docker image installs the dependencies from `uv.lock` with `pip install --require-hashes`, then the package itself with `--no-deps`.
+- Advisories: the "Security audit" job in `regression_tests.yml` runs `pip-audit` (pinned in the `ci` group) on a `pylock.toml` export of the whole lock and fails on a finding. If it finds one, update the package with `uv lock --upgrade-package <name>` when a fixed version fits the ranges in `pyproject.toml`; if none does, report it in an issue. Do not add an ignore rule without one. `safety` was removed from the `security` extra in #329: it requires `filelock` below 4.0, and the advisory fixes for `filelock` are only in 4.x.
+- The `install-smoke` job in `tests.yml` still installs with `pip install .` from the version ranges on purpose: it checks what a user who installs the package gets.

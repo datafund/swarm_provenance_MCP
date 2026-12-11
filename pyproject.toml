@@ -66,8 +66,16 @@ test = [
     "jsonschema>=4.0.0",
 ]
 security = [
-    "safety>=2.0.0",
     "bandit>=1.7.0",
+]
+
+# Tools that only CI and maintainers use. Not part of the published metadata;
+# uv.lock pins them like everything else. pip-audit is limited to Python 3.11
+# and later: on 3.10 its dependency filelock has no release with the advisory
+# fixes (those need Python 3.11), and CI runs the audit on 3.11.
+[dependency-groups]
+ci = [
+    "pip-audit==2.10.1; python_version >= '3.11'",
 ]
 
 [project.scripts]

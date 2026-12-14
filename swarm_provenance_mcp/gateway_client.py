@@ -689,7 +689,7 @@ class SwarmGatewayClient:
         """Download data from Swarm network.
 
         Args:
-            reference: Swarm reference hash of the data
+            reference: Swarm reference of the data
 
         Returns:
             Raw data bytes

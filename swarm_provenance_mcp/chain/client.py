@@ -204,7 +204,7 @@ class ChainClient:
     """High-level client for DataProvenance smart contract operations.
 
     Wraps provider, wallet, and contract into a single interface for
-    anchoring Swarm hashes on-chain, recording transformations and access,
+    anchoring data hashes on-chain, recording transformations and access,
     and querying provenance records.
     """
 
@@ -631,12 +631,12 @@ class ChainClient:
         storage_ref: Optional[str] = None,
     ) -> AnchorResult:
         """
-        Anchor a Swarm hash on-chain by registering it in the DataProvenance contract.
+        Anchor a data hash on-chain by registering it in the DataProvenance contract.
 
         Args:
-            swarm_hash: Swarm reference hash (64 hex chars).
+            swarm_hash: Data hash, the record key (64 hex chars).
             data_type: Data type/category (max 64 chars, default 'swarm-provenance').
-            storage_ref: Optional storage reference (64 hex chars) to link
+            storage_ref: Optional Swarm reference (64 hex chars) to link
                 bidirectionally with the data hash. Enables reverse lookup.
 
         Returns:
@@ -723,15 +723,15 @@ class ChainClient:
         storage_ref: Optional[str] = None,
     ) -> AnchorResult:
         """
-        Anchor a Swarm hash on behalf of another owner.
+        Anchor a data hash on behalf of another owner.
 
         Caller must be an authorized delegate of the owner.
 
         Args:
-            swarm_hash: Swarm reference hash.
+            swarm_hash: Data hash, the record key.
             owner: Address of the actual data owner.
             data_type: Data type/category.
-            storage_ref: Optional storage reference (64 hex chars) to link
+            storage_ref: Optional Swarm reference (64 hex chars) to link
                 with the data hash, through the 4-param registerDataFor.
 
         Returns:
@@ -812,10 +812,10 @@ class ChainClient:
         data_types: List[str],
     ) -> AnchorResult:
         """
-        Anchor multiple Swarm hashes in a single transaction.
+        Anchor multiple data hashes in a single transaction.
 
         Args:
-            swarm_hashes: List of Swarm reference hashes.
+            swarm_hashes: List of data hashes (record keys).
             data_types: List of data type strings (same length).
 
         Returns:
@@ -1189,21 +1189,23 @@ class ChainClient:
         storage_ref: str,
     ) -> AnchorResult:
         """
-        Attach a storage reference to an existing on-chain record.
+        Attach a Swarm reference to an existing on-chain record.
 
-        Set-once: the storage reference cannot be changed after it is set.
+        Set-once: the Swarm reference cannot be changed after it is set.
         Owner-only: only the data owner can call this.
 
         Args:
             data_hash: Hash of the registered data (64 hex chars).
-            storage_ref: Storage reference to link (64 hex chars, e.g. Swarm ref).
+            storage_ref: Swarm reference to link (64 hex chars), stored in the
+                contract's storageRef field.
 
         Returns:
             AnchorResult with transaction details.
 
         Raises:
             DataNotRegisteredError: If data_hash is not registered on-chain.
-            StorageRefAlreadySetError: If a storage ref is already set for this hash.
+            StorageRefAlreadySetError: If a Swarm reference is already set for
+                this hash.
         """
         logger.debug("Set storage ref: hash=%s ref=%s", data_hash, storage_ref)
 
@@ -1211,7 +1213,7 @@ class ChainClient:
         record = self.get(data_hash)
         if record.storage_ref:
             raise StorageRefAlreadySetError(
-                f"Storage reference already set for {data_hash}",
+                f"Swarm reference already set for {data_hash}",
                 data_hash=data_hash,
                 existing_storage_ref=record.storage_ref,
             )
@@ -1234,7 +1236,7 @@ class ChainClient:
         except ChainTransactionError as e:
             if "already set" in str(e).lower() or "storage ref" in str(e).lower():
                 raise StorageRefAlreadySetError(
-                    f"Storage reference already set for {data_hash}",
+                    f"Swarm reference already set for {data_hash}",
                     data_hash=data_hash,
                 ) from e
             raise
@@ -1256,12 +1258,12 @@ class ChainClient:
         storage_ref: str,
     ) -> Optional[ChainProvenanceRecord]:
         """
-        Reverse lookup: find the provenance record by storage reference.
+        Reverse lookup: find the provenance record by Swarm reference.
 
         Read-only — no wallet or gas required.
 
         Args:
-            storage_ref: Storage reference hash (64 hex chars).
+            storage_ref: Swarm reference (64 hex chars).
 
         Returns:
             ChainProvenanceRecord if found, None if no mapping exists.
@@ -1337,10 +1339,10 @@ class ChainClient:
         swarm_hash: str,
     ) -> ChainProvenanceRecord:
         """
-        Get the on-chain provenance record for a Swarm hash.
+        Get the on-chain provenance record for a data hash.
 
         Args:
-            swarm_hash: Swarm reference hash.
+            swarm_hash: Data hash, the record key.
 
         Returns:
             ChainProvenanceRecord with full provenance data.
@@ -1436,10 +1438,10 @@ class ChainClient:
         swarm_hash: str,
     ) -> bool:
         """
-        Verify that a Swarm hash is registered on-chain.
+        Verify that a data hash is registered on-chain.
 
         Args:
-            swarm_hash: Swarm reference hash.
+            swarm_hash: Data hash, the record key.
 
         Returns:
             True if registered, False if not.
@@ -1511,7 +1513,7 @@ class ChainClient:
         Falls back to per-node event scanning when the deploy block is unknown.
 
         Args:
-            swarm_hash: Starting Swarm reference hash.
+            swarm_hash: Starting data hash.
             max_depth: Maximum traversal depth. None means no limit (capped at 50).
 
         Returns:

@@ -31,7 +31,7 @@ class ChainTransformation(BaseModel):
 class ChainProvenanceRecord(BaseModel):
     """On-chain provenance record for a data hash."""
 
-    data_hash: str = Field(description="Swarm reference hash (bytes32 hex)")
+    data_hash: str = Field(description="Data hash, the record key (bytes32 hex)")
     owner: str = Field(description="Ethereum address of data owner")
     timestamp: int = Field(description="Unix timestamp when registered")
     data_type: str = Field(description="Type/category of the data")
@@ -41,7 +41,7 @@ class ChainProvenanceRecord(BaseModel):
     )
     storage_ref: Optional[str] = Field(
         default=None,
-        description="Swarm storage reference linked to this data hash (bytes32 hex, if set)",
+        description="Swarm reference linked to this data hash (bytes32 hex, if set)",
     )
     transformations: List[ChainTransformation] = Field(
         default_factory=list, description="Transformations derived from this data"
@@ -106,7 +106,7 @@ class ProvenanceChain(list):
 
 
 class AnchorResult(BaseModel):
-    """Result from anchoring a Swarm hash on-chain."""
+    """Result from anchoring a data hash on-chain."""
 
     tx_hash: str = Field(description="Transaction hash")
     block_number: int = Field(description="Block number containing the transaction")
@@ -114,12 +114,12 @@ class AnchorResult(BaseModel):
     explorer_url: Optional[str] = Field(
         default=None, description="Block explorer URL for the transaction"
     )
-    swarm_hash: str = Field(description="The anchored Swarm reference hash")
+    swarm_hash: str = Field(description="The anchored data hash (the record key)")
     data_type: str = Field(description="Data type registered on-chain")
     owner: str = Field(description="Owner address of the registered data")
     storage_ref: Optional[str] = Field(
         default=None,
-        description="Storage reference linked during anchoring (if provided)",
+        description="Swarm reference linked during anchoring (if provided)",
     )
 
 
@@ -163,7 +163,7 @@ class AccessResult(BaseModel):
     explorer_url: Optional[str] = Field(
         default=None, description="Block explorer URL for the transaction"
     )
-    swarm_hash: str = Field(description="The accessed Swarm reference hash")
+    swarm_hash: str = Field(description="The data hash of the accessed record")
     accessor: str = Field(description="Address of the accessor")
 
 

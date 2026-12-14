@@ -52,7 +52,7 @@ def _normalize_hash(data_hash: str) -> bytes:
     """
     Normalize a hex hash string to bytes32.
 
-    Accepts 64-char hex (with or without 0x prefix) or a raw 32-byte Swarm hash.
+    Accepts 64-char hex (with or without 0x prefix) or a raw 32-byte value.
 
     Args:
         data_hash: Hex string (e.g., '0xabcd...' or 'abcd...').
@@ -252,14 +252,14 @@ class DataProvenanceContract:
 
         The sender must be an authorized delegate of the actual owner. With
         storage_ref, calls the 4-param registerDataFor(bytes32, string,
-        address, bytes32) overload, which also links the storage reference.
+        address, bytes32) overload, which also links the Swarm reference.
 
         Args:
             data_hash: 64-char hex hash of the data.
             data_type: Category/type string (max 64 chars).
             actual_owner: Address of the actual data owner.
             sender: Address of the delegate sending the transaction.
-            storage_ref: Optional 64-char hex storage reference.
+            storage_ref: Optional 64-char hex Swarm reference.
 
         Returns:
             Unsigned transaction dict.
@@ -331,14 +331,15 @@ class DataProvenanceContract:
         sender: str,
     ) -> dict:
         """
-        Build transaction to register a data hash with a linked storage reference.
+        Build transaction to register a data hash with a linked Swarm reference.
 
         Calls the 3-param registerData(bytes32, string, bytes32) overload.
 
         Args:
             data_hash: 64-char hex hash of the data (content hash, e.g. SHA-256).
             data_type: Category/type string (max 64 chars).
-            storage_ref: 64-char hex storage reference (e.g. Swarm reference).
+            storage_ref: 64-char hex Swarm reference, stored in the contract's
+                storageRef field.
             sender: Address of the transaction sender.
 
         Returns:
@@ -362,13 +363,13 @@ class DataProvenanceContract:
         sender: str,
     ) -> dict:
         """
-        Build transaction to attach a storage reference to an existing record.
+        Build transaction to attach a Swarm reference to an existing record.
 
         Set-once: cannot be changed after first write. Owner-only.
 
         Args:
             data_hash: 64-char hex hash of the registered data.
-            storage_ref: 64-char hex storage reference to link.
+            storage_ref: 64-char hex Swarm reference to link.
             sender: Address of the data owner.
 
         Returns:
@@ -778,14 +779,14 @@ class DataProvenanceContract:
         hash_bytes = _normalize_hash(data_hash)
         return self._contract.functions.getTransformationParents(hash_bytes).call()
 
-    # --- Storage reference read methods ---
+    # --- Swarm reference (storageRef) read methods ---
 
     def get_data_hash_by_storage_ref(self, storage_ref: str) -> bytes:
         """
-        Reverse lookup: storage reference → data hash.
+        Reverse lookup: Swarm reference → data hash.
 
         Args:
-            storage_ref: 64-char hex storage reference.
+            storage_ref: 64-char hex Swarm reference.
 
         Returns:
             bytes32 data hash. Returns 32 zero bytes if no mapping exists.

@@ -5305,7 +5305,8 @@ def _check_anchor_inputs(
     """Refuse anchor_hash input the contract reverts on or that registers
     something other than what was asked, before any quote or transaction.
     These are the rules of the SDK's anchor and anchorFor (#167), plus the
-    all-zero storage_ref (Swarm reference), which the contract accepts without linking anything.
+    all-zero storage_ref (Swarm reference), which the contract accepts
+    without linking anything.
 
     Raises:
         ValueError: With the reason, for the "Validation error" result.
@@ -6594,7 +6595,7 @@ async def handle_set_storage_ref(arguments: Dict[str, Any]) -> CallToolResult:
             chain_client.set_storage_ref, clean_hash, clean_ref
         )
 
-        response_text = f"⛓️  Swarm reference linked\n\n"
+        response_text = "⛓️  Swarm reference linked\n\n"
         response_text += f"   Data Hash: {clean_hash}\n"
         response_text += f"   Storage Ref: {clean_ref}\n"
         response_text += f"   Tx Hash: {result.tx_hash}\n"
@@ -6649,7 +6650,7 @@ async def handle_set_storage_ref(arguments: Dict[str, Any]) -> CallToolResult:
             )
 
         if isinstance(e, StorageRefAlreadySetError):
-            response_text = f"⛓️  Swarm reference already set\n\n"
+            response_text = "⛓️  Swarm reference already set\n\n"
             response_text += f"   Data Hash: {e.data_hash}"
             if e.existing_storage_ref:
                 existing = _chain_hash(e.existing_storage_ref)
@@ -6665,7 +6666,10 @@ async def handle_set_storage_ref(arguments: Dict[str, Any]) -> CallToolResult:
         if isinstance(e, DataNotRegisteredError):
             response_text = f"⛓️  Not found — data hash is NOT registered on-chain\n\n"
             response_text += f"   Data Hash: {e.data_hash}"
-            response_text += "\n\n   Anchor the hash first with anchor_hash, then set the Swarm reference."
+            response_text += (
+                "\n\n   Anchor the hash first with anchor_hash, then set the Swarm "
+                "reference."
+            )
             response_text += _format_hints("anchor_hash", ["health_check"])
             return CallToolResult(
                 content=[TextContent(type="text", text=response_text)],
@@ -6773,7 +6777,7 @@ async def handle_lookup_by_storage_ref(arguments: Dict[str, Any]) -> CallToolRes
             timestamp_str = _format_chain_timestamp(record.timestamp)
 
             response_text = (
-                f"⛓️  Found — Swarm reference is linked to a provenance record\n\n"
+                "⛓️  Found — Swarm reference is linked to a provenance record\n\n"
             )
             response_text += f"   Storage Ref: {clean_ref}\n"
             response_text += f"   Data Hash: {_chain_hash(record.data_hash)}\n"
@@ -6786,7 +6790,10 @@ async def handle_lookup_by_storage_ref(arguments: Dict[str, Any]) -> CallToolRes
                 "download_data", ["get_provenance", "verify_hash"]
             )
         else:
-            response_text = f"⛓️  Not found — no provenance record linked to this Swarm reference\n\n"
+            response_text = (
+                "⛓️  Not found — no provenance record linked to this Swarm "
+                "reference\n\n"
+            )
             response_text += f"   Storage Ref: {clean_ref}"
             response_text += _format_hints(
                 "anchor_hash", ["upload_data", "health_check"]

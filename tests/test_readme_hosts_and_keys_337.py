@@ -7,6 +7,7 @@ or in a ``-e``/``--env`` argument. The key goes in the server's env file.
 """
 
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -16,20 +17,56 @@ from swarm_provenance_mcp import config
 ROOT = Path(__file__).resolve().parent.parent
 README = ROOT / "README.md"
 
-DOCS = [
+DOC_SUFFIXES = {".md", ".json", ".yaml", ".yml"}
+# Test code holds the bad examples on purpose. The others only matter for the
+# filesystem walk used when git is not available.
+SKIP_DIRS = {"tests", ".git", ".venv", "venv", "node_modules"}
+# Must stay covered: a missed file would make the scan pass vacuously.
+REQUIRED_DOCS = {
     "README.md",
     "CLAUDE.md",
     "AGENTS.md",
+    "RELEASING.md",
+    "TESTING.md",
     "MCP_usage_ecosystem.md",
     "swarm_provenance_mcp/SKILLS.md",
     "skills/swarm-provenance-mcp/SKILL.md",
     "docker/mcp-registry/readme.md",
     "docker/mcp-registry/server.yaml",
     "docker/mcp-registry/tools.json",
+    "docker-compose.yml",
     "claude_desktop_config.json",
     "server.json",
     "user-tests/README.md",
-]
+}
+
+
+def _doc_files():
+    """Tracked documentation and config files, or a filesystem walk without git."""
+    try:
+        out = subprocess.run(
+            ["git", "ls-files", "-z"],
+            cwd=ROOT,
+            capture_output=True,
+            check=True,
+            timeout=30,
+        ).stdout.decode("utf-8")
+        paths = [p for p in out.split("\0") if p]
+    except (OSError, subprocess.SubprocessError):
+        paths = [str(p.relative_to(ROOT)) for p in ROOT.rglob("*") if p.is_file()]
+    docs = []
+    for rel in paths:
+        path = Path(rel)
+        if path.suffix.lower() not in DOC_SUFFIXES:
+            continue
+        if set(path.parts[:-1]) & SKIP_DIRS:
+            continue
+        if (ROOT / path).is_file():
+            docs.append(path.as_posix())
+    return sorted(docs)
+
+
+DOCS = _doc_files()
 
 # A JSON member that gives the key a value: "PROVENANCE_WALLET_KEY": "0x..."
 _JSON_MEMBER = re.compile(r'"PROVENANCE_WALLET_KEY"\s*:\s*"[^"]+"')
@@ -91,6 +128,12 @@ class TestRule:
     )
     def test_allowed_forms_pass(self, line):
         assert not inline_key_findings(line)
+
+
+def test_scan_covers_the_known_docs():
+    missing = REQUIRED_DOCS - set(DOCS)
+    assert not missing, missing
+    assert not [d for d in DOCS if d.startswith("tests/") or d == "uv.lock"]
 
 
 @pytest.mark.parametrize("doc", DOCS)

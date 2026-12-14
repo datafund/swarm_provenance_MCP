@@ -146,7 +146,7 @@ Most hosts take these as `"command"` and `"args"` in an `mcpServers` block, as i
 
 The write tools (`anchor_hash`, `record_transform`, `record_merge_transform`, `set_storage_ref`) and `chain_balance` need `CHAIN_ENABLED=true` and a funded wallet key. Put both, and the spending caps, in the server's env file, `~/.config/swarm-provenance-mcp/.env` (or the absolute path in `SWARM_PROVENANCE_ENV_FILE`; see [Configuration](#configuration)), not in the host configuration:
 
-```bash
+```dotenv
 CHAIN_ENABLED=true
 CHAIN_NAME=base-sepolia
 PROVENANCE_WALLET_KEY=<your key, typed into this file only>

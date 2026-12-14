@@ -114,7 +114,7 @@ Read-only verification needs no setting: with `CHAIN_ENABLED` unset, the server 
 
 To allow chain writes, add the wallet key and the caps to the same file, never to the client configuration or a command line:
 
-```bash
+```dotenv
 CHAIN_ENABLED=true
 CHAIN_NAME=base-sepolia
 PROVENANCE_WALLET_KEY=<set by the user, not by you>
@@ -123,7 +123,7 @@ CHAIN_MAX_TX_PER_SESSION=10
 CHAIN_MAX_FEE_GWEI=1
 ```
 
-Ask the user to edit the file. Do not read the key or write it yourself. The README example and the server's own "set the key" hint also mention the MCP client's `"env"` block; prefer the env file, because a client configuration file is often shared, synced or pasted into a conversation. Use each key in one server process only: two processes that sign with the same key can pick the same nonce.
+Ask the user to edit the file. Do not read the key or write it yourself. The server's own "set the key" hint, and the README troubleshooting note that quotes it, also mention the MCP client's `"env"` block; use the env file anyway, because a client configuration file is often shared, synced or pasted into a conversation. Use each key in one server process only: two processes that sign with the same key can pick the same nonce.
 
 ## Connect
 
@@ -142,7 +142,7 @@ With uvx (recommended):
 }
 ```
 
-In Claude Code, run `claude mcp add --scope user swarm-provenance -- uvx swarm-provenance-mcp` instead. In Cursor, put the JSON above in `~/.cursor/mcp.json`. Do not use a project-level `.mcp.json` or `.cursor/mcp.json` for a wallet key: those files are often committed. The README section [Connect your MCP host](../../README.md#connect-your-mcp-host) has the details.
+In Claude Code, run `claude mcp add --scope user swarm-provenance -- uvx swarm-provenance-mcp` instead. In Cursor, put the JSON above in `~/.cursor/mcp.json`. The wallet key goes only in the env file, never in a host configuration. A project-level `.mcp.json` or `.cursor/mcp.json` is the most exposed, because it is often committed, but user-level files such as `~/.claude.json` and `~/.cursor/mcp.json` are often synced or shared too. The README section [Connect your MCP host](../../README.md#connect-your-mcp-host) has the details.
 
 From source (macOS or Linux; `run.sh` starts the server from the repository's venv):
 

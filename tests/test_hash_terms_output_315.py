@@ -8,7 +8,9 @@ Swarm reference.
 """
 
 import ast
+import io
 import re
+import tokenize
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -385,14 +387,27 @@ OLD_HEADLINES = re.compile(
     r"(?<!data )hash IS registered|(?<!data )hash is NOT registered"
     r"|Hash anchored on-chain|^(⛓️  )?Hash already registered"
     r"|(Original|Source) hash is not registered"
-    r"|Owner mismatch: the hash is registered",
+    r"|Owner mismatch: the hash is registered"
+    # Round 1 of #345: ambiguous "hash" in instructions and descriptions.
+    r"|If the hash is registered|lineage for a hash\b"
+    r"|(?<!data )hash for its full record",
     re.M,
 )
 OLD_DOC_TERMS = re.compile(
     r"swarm (reference |storage )?hash(es)?\b|storage reference hash"
-    r"|swarm storage reference",
+    r"|swarm storage reference|storage ref(erence)?s?\b",
     re.I,
 )
+CHAIN_MODULES = [
+    "chain/models.py",
+    "chain/client.py",
+    "chain/contract.py",
+    "chain/exceptions.py",
+    "gateway_client.py",
+]
+# client.py matches the contract's revert text with this exact string; it is
+# not prose about the Swarm reference.
+EXEMPT_REVERT_MATCH = "storage ref"
 
 
 # The "Storage Ref:" lines of verify_hash and get_provenance belong to #341
@@ -438,16 +453,7 @@ class TestStaticScan:
         exempt = [t for _, t in parts if t == EXEMPT_UNTIL_341]
         assert len(exempt) <= 2
 
-    @pytest.mark.parametrize(
-        "name",
-        [
-            "chain/models.py",
-            "chain/client.py",
-            "chain/contract.py",
-            "chain/exceptions.py",
-            "gateway_client.py",
-        ],
-    )
+    @pytest.mark.parametrize("name", CHAIN_MODULES)
     def test_docstrings_use_the_two_terms(self, name):
         bad = [
             (line, text)
@@ -455,3 +461,79 @@ class TestStaticScan:
             if OLD_DOC_TERMS.search(text)
         ]
         assert bad == []
+
+    @pytest.mark.parametrize("name", CHAIN_MODULES)
+    def test_chain_strings_and_comments_use_the_two_terms(self, name):
+        """Every string (log and exception text too) and every comment."""
+        path = PKG / name
+        bad = [
+            (line, text)
+            for line, text in _string_parts(path)
+            if text != EXEMPT_REVERT_MATCH and OLD_DOC_TERMS.search(text)
+        ]
+        source = io.StringIO(path.read_text("utf-8"))
+        tokens = tokenize.generate_tokens(source.readline)
+        bad += [
+            (tok.start[0], tok.string)
+            for tok in tokens
+            if tok.type == tokenize.COMMENT and OLD_DOC_TERMS.search(tok.string)
+        ]
+        assert bad == []
+
+    def test_revert_match_is_still_there(self):
+        # The exemption above must not hide a removed revert match.
+        parts = [t for _, t in _string_parts(PKG / "chain/client.py")]
+        assert parts.count(EXEMPT_REVERT_MATCH) == 1
+
+    def test_record_key_fields_are_called_data_hash(self):
+        from swarm_provenance_mcp.chain.models import (
+            AnchorResult,
+            ChainProvenanceRecord,
+        )
+
+        fields = ChainProvenanceRecord.model_fields
+        assert fields["data_hash"].description.startswith("Data hash")
+        assert fields["storage_ref"].description.startswith("Swarm reference")
+        assert "data hash" in AnchorResult.model_fields["swarm_hash"].description
+
+
+# --- agent docs ---
+
+ROOT = PKG.parent
+AGENT_DOCS = [
+    PKG / "SKILLS.md",
+    ROOT / "skills" / "swarm-provenance-mcp" / "SKILL.md",
+    ROOT / "README.md",
+    ROOT / "MCP_usage_ecosystem.md",
+]
+# "storage ref" as prose; "storage_ref" (the parameter) does not match.
+# The CLI flag "--storage-ref" does not match either.
+STORAGE_REF_PROSE = re.compile(r"(?<!-)storage[ -]ref(erence)?s?(?![_\w])", re.I)
+
+
+class TestAgentDocs:
+    @pytest.mark.parametrize("path", AGENT_DOCS, ids=lambda p: p.name)
+    def test_docs_have_no_storage_reference_prose(self, path):
+        text = path.read_text("utf-8")
+        assert [m.group(0) for m in STORAGE_REF_PROSE.finditer(text)] == []
+
+    def test_cli_chain_anchor_guidance(self):
+        """True for CLI 0.14.0 and the CLI's development branch: both take
+        any 64-hex key, and both call it a "Swarm reference hash" in help."""
+        text = (PKG / "SKILLS.md").read_text("utf-8")
+        assert "takes a Swarm reference as its key" not in text
+        assert "`chain anchor` accepts any 64-hex value as its key" in text
+        assert (
+            "pass it the data hash, and pass the Swarm reference as "
+            "`--storage-ref`"
+        ) in text
+
+    @pytest.mark.parametrize(
+        "path",
+        [PKG / "SKILLS.md", ROOT / "skills" / "swarm-provenance-mcp" / "SKILL.md"],
+        ids=lambda p: p.name,
+    )
+    def test_not_found_advice(self, path):
+        text = path.read_text("utf-8")
+        assert "may be keyed by its Swarm reference" in text
+        assert "Swarm reference as `data_hash`" in text

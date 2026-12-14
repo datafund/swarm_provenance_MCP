@@ -175,7 +175,7 @@ Restart the client, then call `health_check`. It reports the gateway, the Swarm 
 
 ## Step 1: verify a receipt
 
-A receipt is a Swarm reference whose content is stored on Swarm and whose hash is registered on-chain with that reference as its storage reference. Verifying it needs no wallet and no payment. `download_data`, `lookup_by_storage_ref` and `verify_hash` work with the default settings (on v0.3.1 and earlier the chain tools need `CHAIN_ENABLED=true`).
+A receipt is a Swarm reference whose content is stored on Swarm and whose data hash is registered on-chain with that Swarm reference linked to it (the contract's storageRef field). Verifying it needs no wallet and no payment. `download_data`, `lookup_by_storage_ref` and `verify_hash` work with the default settings (on v0.3.1 and earlier the chain tools need `CHAIN_ENABLED=true`).
 
 <!-- TODO(datafund/provenance#33): replace <REFERENCE> with the published demo receipt. -->
 ```text
@@ -217,7 +217,7 @@ Lineage records link a new data hash (the SHA-256 of the new data) to its parent
 
 Both `record_transform` and `record_merge_transform` register `new_hash` themselves, and the contract refuses a `new_hash` that is already registered, so do not call `anchor_hash` on it first; give each a `description` of 1 to 256 characters, because the tool schema marks it optional but the contract refuses an empty one and counts UTF-8 bytes, so text with non-ASCII characters must be shorter.
 
-On contracts without state-based links, `get_provenance_chain` reads event logs instead. Each lineage write spends gas, so the same rule applies as for anchoring: get the user's approval first, and follow the quote flow on mainnet. The transformation, merge and storage reference workflows are B to F in [`swarm_provenance_mcp/SKILLS.md`](../../swarm_provenance_mcp/SKILLS.md).
+On contracts without state-based links, `get_provenance_chain` reads event logs instead. Each lineage write spends gas, so the same rule applies as for anchoring: get the user's approval first, and follow the quote flow on mainnet. The transformation, merge and Swarm reference workflows are B to F in [`swarm_provenance_mcp/SKILLS.md`](../../swarm_provenance_mcp/SKILLS.md).
 
 ## Spending rules
 

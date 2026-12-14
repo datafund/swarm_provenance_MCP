@@ -637,7 +637,7 @@ class ChainClient:
             swarm_hash: The data hash (SHA-256 of the data, 64 hex chars).
                 The parameter keeps its old name.
             data_type: Data type/category (max 64 chars, default 'swarm-provenance').
-            storage_ref: Optional storage reference (64 hex chars) to link
+            storage_ref: Optional Swarm reference (64 hex chars) to link
                 bidirectionally with the data hash. Enables reverse lookup.
 
         Returns:
@@ -732,7 +732,7 @@ class ChainClient:
             swarm_hash: The data hash (SHA-256 of the data).
             owner: Address of the actual data owner.
             data_type: Data type/category.
-            storage_ref: Optional storage reference (64 hex chars) to link
+            storage_ref: Optional Swarm reference (64 hex chars) to link
                 with the data hash, through the 4-param registerDataFor.
 
         Returns:
@@ -1190,29 +1190,31 @@ class ChainClient:
         storage_ref: str,
     ) -> AnchorResult:
         """
-        Attach a storage reference to an existing on-chain record.
+        Attach a Swarm reference to an existing on-chain record.
 
-        Set-once: the storage reference cannot be changed after it is set.
+        Set-once: the Swarm reference cannot be changed after it is set.
         Owner-only: only the data owner can call this.
 
         Args:
             data_hash: Hash of the registered data (64 hex chars).
-            storage_ref: Swarm reference to link (64 hex chars).
+            storage_ref: Swarm reference to link (64 hex chars), stored in the
+                contract's storageRef field.
 
         Returns:
             AnchorResult with transaction details.
 
         Raises:
             DataNotRegisteredError: If data_hash is not registered on-chain.
-            StorageRefAlreadySetError: If a storage ref is already set for this hash.
+            StorageRefAlreadySetError: If a Swarm reference is already set for
+                this data hash.
         """
-        logger.debug("Set storage ref: hash=%s ref=%s", data_hash, storage_ref)
+        logger.debug("Set Swarm reference: hash=%s ref=%s", data_hash, storage_ref)
 
-        # Pre-check: verify hash is registered and storage ref is not already set
+        # Pre-check: verify hash is registered and no Swarm reference is set yet
         record = self.get(data_hash)
         if record.storage_ref:
             raise StorageRefAlreadySetError(
-                f"Storage reference already set for {data_hash}",
+                f"Swarm reference already set for {data_hash}",
                 data_hash=data_hash,
                 existing_storage_ref=record.storage_ref,
             )
@@ -1235,7 +1237,7 @@ class ChainClient:
         except ChainTransactionError as e:
             if "already set" in str(e).lower() or "storage ref" in str(e).lower():
                 raise StorageRefAlreadySetError(
-                    f"Storage reference already set for {data_hash}",
+                    f"Swarm reference already set for {data_hash}",
                     data_hash=data_hash,
                 ) from e
             raise
@@ -1257,7 +1259,7 @@ class ChainClient:
         storage_ref: str,
     ) -> Optional[ChainProvenanceRecord]:
         """
-        Reverse lookup: find the provenance record by storage reference.
+        Reverse lookup: find the provenance record by Swarm reference.
 
         Read-only — no wallet or gas required.
 
@@ -1267,7 +1269,7 @@ class ChainClient:
         Returns:
             ChainProvenanceRecord if found, None if no mapping exists.
         """
-        logger.debug("Lookup by storage ref: %s", storage_ref)
+        logger.debug("Lookup by Swarm reference: %s", storage_ref)
 
         data_hash_bytes = self._contract.get_data_hash_by_storage_ref(storage_ref)
 

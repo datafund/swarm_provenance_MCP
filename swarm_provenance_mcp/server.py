@@ -601,7 +601,8 @@ __CHAIN_NETWORK__, creating an immutable on-chain record.
 - get_provenance — retrieve full provenance record: owner, timestamp, data type,
   status, Swarm reference (storage_ref), transformations, accessors (read-only)
 - record_transform — record data transformation linking original to new hash, creating lineage (costs gas; optionally restricts original)
-- get_provenance_chain — follow transformation lineage for a hash, building a tree of how data evolved (read-only)
+- get_provenance_chain — follow transformation lineage for a data hash, building a tree
+  of how data evolved (read-only)
 - set_storage_ref — attach a Swarm reference to an existing on-chain record (set-once, owner-only, costs gas)
 - lookup_by_storage_ref — reverse lookup: find the provenance record by its Swarm reference (read-only, no gas)
 The health_check tool reports chain status alongside gateway status.
@@ -2711,7 +2712,13 @@ def create_server() -> Server:
                                 },
                                 "expected_owner": {
                                     "type": "string",
-                                    "description": "Optional Ethereum address the record must belong to. If the hash is registered to a different owner, the result is an error that shows both addresses.",
+                                    "description": (
+                                        "Optional Ethereum address the record "
+                                        "must belong to. If the data hash is "
+                                        "registered to a different owner, the "
+                                        "result is an error that shows both "
+                                        "addresses."
+                                    ),
                                     "pattern": "^0x[a-fA-F0-9]{40}$",
                                 },
                                 "swarm_hash": dict(DEPRECATED_DATA_HASH_PROPERTY),
@@ -6463,7 +6470,7 @@ async def handle_get_provenance_chain(arguments: Dict[str, Any]) -> CallToolResu
                 response_text += (
                     f"\n\n   ... output capped: showing {i} of "
                     f"{len(chain_records)} entries. Use get_provenance on a "
-                    "hash for its full record."
+                    "data hash for its full record."
                 )
                 break
 

@@ -141,7 +141,7 @@ def _assert_safe(text, next_tool):
 
 GP_HEAD = "⛓️  Provenance Record\n\n"
 GP_TAIL = f"\n\n{NOTE}\n\n_next: download_data\n_related: verify_hash, anchor_hash"
-LK_HEAD = "⛓️  Found — storage reference is linked to a provenance record\n\n"
+LK_HEAD = "⛓️  Found — Swarm reference is linked to a provenance record\n\n"
 LK_TAIL = (
     f"\n\n{NOTE}\n\n_next: download_data\n_related: get_provenance, verify_hash"
 )
@@ -334,9 +334,9 @@ class TestUnhashableStatus:
 
 VH_HEAD = "⛓️  Verified — hash IS registered on-chain\n\n"
 VH_TAIL = f"\n\n{NOTE}\n\n_next: download_data\n_related: anchor_hash, health_check"
-SSR_HEAD = f"⛓️  Storage reference already set\n\n   Data Hash: {A}"
+SSR_HEAD = f"⛓️  Swarm reference already set\n\n   Data Hash: {A}"
 SSR_TAIL = (
-    "\n\n   Storage references are set-once and cannot be changed."
+    "\n\n   A linked Swarm reference is set-once and cannot be changed."
     "\n\n_next: get_provenance\n_related: lookup_by_storage_ref"
 )
 

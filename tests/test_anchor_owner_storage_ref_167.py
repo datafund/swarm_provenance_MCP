@@ -354,9 +354,9 @@ class TestAlreadyRegisteredWithStorageRef:
 
         result, text, _ = await _call(arguments, configure)
         assert result.isError
-        assert "storage reference was not linked" in text
-        assert f"Requested storage ref: {REF}" in text
-        assert f"Existing storage ref: {existing or 'none'}" in text
+        assert "Swarm reference was not linked" in text
+        assert f"Requested Swarm reference: {REF}" in text
+        assert f"Existing Swarm reference: {existing or 'none'}" in text
         assert "get_provenance" in text
 
     @pytest.mark.parametrize(
@@ -377,7 +377,7 @@ class TestAlreadyRegisteredWithStorageRef:
             {"swarm_hash": HASH, "storage_ref": REF}, configure
         )
         assert result.isError
-        line = next(x for x in text.splitlines() if "Existing storage ref:" in x)
+        line = next(x for x in text.splitlines() if "Existing Swarm reference:" in x)
         assert len(line) < 140
         assert "‮" not in text
         assert "\nNext: purchase_stamp" not in text
@@ -700,7 +700,7 @@ class TestStorageRefWorkflowTexts:
 
         assert "with storage_ref = Swarm reference)" not in MCP_INSTRUCTIONS
         block = MCP_INSTRUCTIONS.split(
-            "CHAIN WORKFLOW — store with storage reference linking:"
+            "CHAIN WORKFLOW — store with Swarm reference linking:"
         )[1].split("\n\n")[0]
         assert "SHA-256" in block
         assert "must differ" in block

@@ -6670,7 +6670,7 @@ class TestSetStorageRef:
 
         assert not result.isError
         text = result.content[0].text
-        assert "Storage reference linked" in text
+        assert "Swarm reference linked" in text
         assert TEST_REFERENCE in text
         assert TEST_STORAGE_REF in text
         assert "55,000" in text

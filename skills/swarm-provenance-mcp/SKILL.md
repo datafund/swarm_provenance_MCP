@@ -142,6 +142,8 @@ With uvx (recommended):
 }
 ```
 
+In Claude Code, run `claude mcp add --scope user swarm-provenance -- uvx swarm-provenance-mcp` instead. In Cursor, put the JSON above in `~/.cursor/mcp.json`. Do not use a project-level `.mcp.json` or `.cursor/mcp.json` for a wallet key: those files are often committed. The README section [Connect your MCP host](../../README.md#connect-your-mcp-host) has the details.
+
 From source (macOS or Linux; `run.sh` starts the server from the repository's venv):
 
 ```json

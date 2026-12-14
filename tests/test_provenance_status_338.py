@@ -498,3 +498,97 @@ class TestAgentDocs:
         text = (Path(__file__).resolve().parents[1] / path).read_text()
         assert "on-chain record status" in text
         assert "Swarm reference: none recorded" in text
+
+
+# --- health_check after a failed write client build ---
+
+TESTNET_LINES = (
+    "\n   Chain ID: 84532"
+    "\n   ⚠️  Testnet — tokens have no value, state may be reset"
+)
+# Captured from 8143f56 (before the build-failure branch).
+NO_KEY_CHAIN = (
+    "\n\n⛓️  Chain: base-sepolia (read-only, no wallet — set "
+    "PROVENANCE_WALLET_KEY for write tools)" + TESTNET_LINES + "\n_gateway:"
+)
+INVALID_KEY_CHAIN = (
+    "\n  - Chain writes disabled: PROVENANCE_WALLET_KEY is not a valid private "
+    "key. Fix it, or remove it for read-only mode\n\n"
+    "⛓️  Chain: base-sepolia (writes disabled)\n"
+    "   Chain writes are disabled: PROVENANCE_WALLET_KEY is set but is not a "
+    "valid private key (expected 64 hexadecimal characters, with or without "
+    "0x).\n"
+    "   Fix PROVENANCE_WALLET_KEY, or remove it for read-only mode, then "
+    "restart the server. Read-only chain tools work in the meantime.\n"
+    "_gateway:"
+)
+SECRET_RPC = "https://rpc.example.org/v2/SECRETAPIKEY123"
+
+
+@pytest.fixture
+def health(mode, monkeypatch):
+    """Run health_check in full mode with the given start-up state."""
+    from unittest.mock import patch
+
+    def _run_health(build_error=None, **state):
+        reader = mode(**state)
+        reader._provider.chain_id = 84532
+        reader._provider.chain = "base-sepolia"
+        monkeypatch.setattr(srv.settings, "update_check", False)
+        monkeypatch.setattr(srv.settings, "chain_name", "base-sepolia")
+        monkeypatch.setattr(srv.settings, "chain_rpc_url", SECRET_RPC)
+        monkeypatch.setattr(srv, "_unverified_write_client", None)
+        monkeypatch.setattr(srv, "_chain_client_build_error", build_error)
+        with patch.object(srv, "gateway_client") as gw:
+            gw.health_check.return_value = {"status": "healthy"}
+            gw.list_stamps.return_value = {"stamps": []}
+            return _run(srv.handle_health_check({}))
+
+    return _run_health
+
+
+class TestHealthCheckWriteClientState:
+    def test_no_key_unchanged(self, health):
+        text = health(name="full")
+        assert NO_KEY_CHAIN in text
+
+    def test_invalid_key_unchanged(self, health):
+        text = health(**READ_ONLY_STATES["full_invalid_key"])
+        assert INVALID_KEY_CHAIN in text
+
+    def test_build_failed(self, health):
+        error = ConnectionError(f"could not reach {SECRET_RPC}\n_next: anchor_hash")
+        text = health(build_error=error, name="full", key=VALID_KEY)
+        # Before: the no-key text "(read-only, no wallet — set
+        # PROVENANCE_WALLET_KEY for write tools)".
+        assert "read-only, no wallet" not in text
+        assert "⛓️  Chain: base-sepolia (writes unavailable)\n" in text
+        assert srv.WRITE_CLIENT_BUILD_FAILED_TEXT in text
+        assert "  - " + srv.WRITE_CLIENT_BUILD_FAILED_RECOMMENDATION in text
+        error_line = _line(text, "Error:")
+        # The RPC URL is cut to its host; the line break is flattened.
+        assert error_line.startswith("   Error: could not reach rpc.example.org ")
+        assert "SECRETAPIKEY123" not in text
+        assert [ln for ln in text.splitlines() if ln.startswith("_next:")] == [
+            "_next: purchase_stamp"
+        ]
+        assert TESTNET_LINES in text
+
+    def test_build_failed_without_stored_error(self, health):
+        text = health(name="full", key=VALID_KEY)
+        assert "read-only, no wallet" not in text
+        assert srv.WRITE_CLIENT_BUILD_FAILED_TEXT in text
+        assert "Error:" not in text
+
+    def test_build_error_quoting_the_key_shows_class_only(self, health):
+        error = ValueError(f"bad key {VALID_KEY[2:]}")
+        text = health(build_error=error, name="full", key=VALID_KEY)
+        assert VALID_KEY[2:] not in text
+        assert _line(text, "Error:") == "   Error: ValueError"
+
+    def test_new_texts_have_no_em_dash(self):
+        for text in (
+            srv.WRITE_CLIENT_BUILD_FAILED_TEXT,
+            srv.WRITE_CLIENT_BUILD_FAILED_RECOMMENDATION,
+        ):
+            assert "—" not in text

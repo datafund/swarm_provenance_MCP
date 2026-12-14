@@ -180,6 +180,10 @@ CHAIN_AVAILABLE = False
 # Why writes are disabled although a wallet is configured (e.g. no contract
 # code at the configured address). Reported by the write tools.
 _chain_init_error: Optional[str] = None
+# The exception from a failed wallet ChainClient build in full mode (a key is
+# set, the build raised, nothing retries it). Printed only through
+# _client_build_error_text (#338).
+_chain_client_build_error: Optional[BaseException] = None
 
 # How to fix the cause in _chain_init_error, for the write tools' errors.
 CONTRACT_FIX = (
@@ -432,6 +436,7 @@ elif _chain_mode() == "full":
         # chain_client stays None but CHAIN_AVAILABLE remains True —
         # read-only tools (verify_hash, get_provenance, etc.) work
         # without a wallet via _chain_reader().
+        _chain_client_build_error = e
         err_msg = str(e).lower()
         if "wallet" in err_msg or "private key" in err_msg:
             logger.info(
@@ -1038,6 +1043,40 @@ def _format_hints(next_tool: str, related: List[str]) -> str:
 def _writes_disabled_text() -> str:
     """Why write tools are disabled although a wallet is configured."""
     return f"Chain writes are disabled: {_chain_init_error}\n{_chain_init_fix}"
+
+
+WRITE_CLIENT_BUILD_FAILED_TEXT = (
+    "PROVENANCE_WALLET_KEY is set, but the write client could not be created "
+    "at start-up, so chain writes are unavailable. Read-only chain tools "
+    "still work. Check CHAIN_RPC_URL, CHAIN_RPC_URLS and CHAIN_NAME, then "
+    "restart the server."
+)
+WRITE_CLIENT_BUILD_FAILED_RECOMMENDATION = (
+    "Chain writes unavailable: the write client could not be created at "
+    "start-up. Check the chain settings, then restart the server"
+)
+
+
+def _client_build_error_text() -> str:
+    """The stored write client build error for a tool result, or "".
+
+    RPC URLs are masked and the text is one capped line (_exc_text). If the
+    exception text contains the wallet key, only the exception class name is
+    shown.
+    """
+    error = _chain_client_build_error
+    if error is None:
+        return ""
+    key = (settings.provenance_wallet_key or "").strip().lower()
+    if key.startswith("0x"):
+        key = key[2:]
+    try:
+        raw = str(error).lower()
+    except Exception:
+        raw = ""
+    if key and key in raw:
+        return type(error).__name__
+    return _exc_text(error)
 
 
 def _writes_disabled_recommendation() -> str:
@@ -4831,6 +4870,22 @@ async def handle_health_check(arguments: Dict[str, Any]) -> CallToolResult:
                     + _writes_disabled_text().replace("\n", "\n   ")
                 )
                 recommendations.append(_writes_disabled_recommendation())
+            elif CHAIN_AVAILABLE and settings.provenance_wallet_key:
+                # A valid key is set, but the wallet ChainClient build failed
+                # at start-up and nothing retries it (#338).
+                chain_text += (
+                    f"\n\n⛓️  Chain: {settings.chain_name} (writes unavailable)"
+                    f"\n   {WRITE_CLIENT_BUILD_FAILED_TEXT}"
+                )
+                build_error = _client_build_error_text()
+                if build_error:
+                    chain_text += f"\n   Error: {build_error}"
+                recommendations.append(WRITE_CLIENT_BUILD_FAILED_RECOMMENDATION)
+                try:
+                    reader = await asyncio.to_thread(_chain_reader)
+                except Exception as chain_err:
+                    reader = chain_err
+                chain_text += _chain_id_text(reader)
             elif CHAIN_AVAILABLE:
                 # Dependencies present but no wallet → read-only mode
                 chain_text += (
@@ -7004,6 +7059,12 @@ async def main():
                     logger.info(
                         "Chain: writes disabled — %s",
                         _rpc_log_text(_chain_init_error),
+                    )
+                elif CHAIN_AVAILABLE and settings.provenance_wallet_key:
+                    logger.info(
+                        "Chain: %s (writes unavailable: the write client could "
+                        "not be created at start-up)",
+                        settings.chain_name,
                     )
                 elif CHAIN_AVAILABLE:
                     logger.info("Chain: %s (read-only, no wallet)", settings.chain_name)

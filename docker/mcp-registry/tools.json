@@ -124,7 +124,7 @@
   },
   {
     "name": "record_merge_transform",
-    "description": "Record an N-to-1 merge transformation on-chain, linking several source hashes to one merged result (costs gas). Requires CHAIN_ENABLED=true.",
+    "description": "Record an N-to-1 merge transformation on-chain, linking several source data hashes to one merged result (costs gas). Requires CHAIN_ENABLED=true.",
     "parameters": {
       "source_hashes": "array (required) — 2 to 50 64-char hex data hashes of the source data (already anchored)",
       "new_hash": "string (required) — 64-char hex data hash of the merged data (not yet anchored)",

@@ -41,7 +41,7 @@ Check your mode: run `health_check` — it reports both gateway and chain status
 
 These rules prevent broken on-chain records. Violating them creates on-chain records that these tools cannot edit or correct. The default chain, Base Sepolia, is a testnet with no guarantee that it or its records will last; see the Status section of the agent skill (`skills/swarm-provenance-mcp/SKILL.md` in the repository).
 
-### 1. `record_transform` auto-registers the new hash
+### 1. `record_transform` auto-registers the new data hash
 
 `record_transform` registers `new_hash` on-chain automatically as part of the transformation. **Never call `anchor_hash` on a data hash that will be used as `new_hash` in `record_transform`** — doing so creates a standalone record instead of a proper transformation link.
 
@@ -62,7 +62,7 @@ These are independent. Having stamps does not help with gas, and vice versa. Che
 
 ### 5. Lineage is a DAG, not a chain
 
-One original hash can have **multiple transformations** (branching). Each transformation creates a new leaf. The structure is a directed acyclic graph (DAG), not a linear chain. Use `get_provenance_chain` to traverse the full tree.
+One original data hash can have **multiple transformations** (branching). Each transformation creates a new leaf. The structure is a directed acyclic graph (DAG), not a linear chain. Use `get_provenance_chain` to traverse the full tree.
 
 ### 6. Restricting the original is permanent for this server
 
@@ -158,7 +158,7 @@ Chain multiple transformations (e.g., raw → cleaned → anonymized → aggrega
 5. get_provenance_chain       → verify the full lineage tree
 ```
 
-Each argument of `record_transform` and `data_hash` of `set_storage_ref` is the data hash of that version, and each `storage_ref` is the Swarm reference that `upload_data` returned for it. Each `record_transform` and each `set_storage_ref` is a separate chain write with its own quote flow (Workflow F). Each step's `new_hash` becomes the next step's `original_hash`. The auto-registration in `record_transform` ensures each intermediate hash is properly linked.
+Each argument of `record_transform` and `data_hash` of `set_storage_ref` is the data hash of that version, and each `storage_ref` is the Swarm reference that `upload_data` returned for it. Each `record_transform` and each `set_storage_ref` is a separate chain write with its own quote flow (Workflow F). Each step's `new_hash` becomes the next step's `original_hash`. The auto-registration in `record_transform` ensures each intermediate data hash is properly linked.
 
 ### D: Merge Multiple Sources
 
@@ -174,7 +174,7 @@ Combine multiple datasets into one with verifiable provenance linking all source
 5. get_provenance_chain          → verify merge is recorded (all sources linked to merged)
 ```
 
-**Note:** All source hashes must be anchored, owned by the wallet and `ACTIVE` before calling `record_merge_transform`. Do not anchor the merged hash first: the contract refuses a new hash that is already registered. The merge supports 2–50 sources. The merged hash is auto-registered with the specified `new_data_type`.
+**Note:** All source data hashes must be anchored, owned by the wallet and `ACTIVE` before calling `record_merge_transform`. Do not anchor the merged data hash first: the contract refuses a new data hash that is already registered. The merge supports 2–50 sources. The merged data hash is auto-registered with the specified `new_data_type`.
 
 ### E: Store and Anchor with a Swarm Reference
 
@@ -293,7 +293,7 @@ The server also registers four prompts (`prompts/list`, `prompts/get`) with step
                                                    └───────────────────┘
 
   get_provenance_chain on hash_0, hash_1 or hash_2 returns all three nodes,
-  because it walks both directions. The first entry is the hash you queried.
+  because it walks both directions. The first entry is the data hash you queried.
   The output shows the same parents and edges in each case:
 
     hash_0   Parents: none
@@ -303,9 +303,9 @@ The server also registers four prompts (`prompts/list`, `prompts/get`) with step
     hash_2   Parents: hash_1
 ```
 
-Each node lists its parent hashes, and each edge prints as `Edge: <parent_hash> -> <child_hash>: "<description>"`.
+Each node lists its parent data hashes, and each edge prints as `Edge: <parent_hash> -> <child_hash>: "<description>"`.
 
-If the output starts with `INCOMPLETE`, the lineage is partial. Do not treat it as the full provenance. The banner names each node that could not be read and each node that `max_depth` stopped at ("not expanded"). Follow its `Retry:` line: call `get_provenance_chain` on the named hash, or with a larger `max_depth`.
+If the output starts with `INCOMPLETE`, the lineage is partial. Do not treat it as the full provenance. The banner names each node that could not be read and each node that `max_depth` stopped at ("not expanded"). Follow its `Retry:` line: call `get_provenance_chain` on the named data hash, or with a larger `max_depth`.
 
 ---
 
@@ -318,13 +318,13 @@ If the output starts with `INCOMPLETE`, the lineage is partial. Do not treat it 
 | `list_stamps` Status "Cannot be used: the batch ID is not in the expected format" | The gateway reports the stamp usable or pending, but its batch ID is not 64 hexadecimal characters, so this server cannot name it for `upload_data` | Do not use it. If no other stamp is usable or pending, the list is incomplete: follow `_next` and do not buy a stamp. If the same answer repeats, stop and report it to the gateway operator |
 | `list_stamps` Status "Cannot become usable" | The gateway reports one of: expired, about to expire, full, invalid depth, unreadable on the node, or not found on the node | `purchase_stamp`, only after the user approves its duration and size. Waiting does not help |
 | "insufficient funds" | Wallet ETH too low for gas | Run `chain_balance` for funding guidance (faucet/bridge URLs) |
-| "already registered" | Hash was already anchored | Not an error when the record owner is the expected owner: `anchor_hash` returns the existing record. With `storage_ref`, the record must already link the same reference; otherwise it is an error, and only the owner can link one with `set_storage_ref` when the record has none. An error when another address owns it: change the content, upload it again, and anchor the new hash |
-| "already exists" / "already registered" revert on `record_transform` | `new_hash` was pre-anchored via `anchor_hash` | Do NOT anchor `new_hash` before `record_transform` — it auto-registers. Re-upload the data to get a fresh hash. |
+| "already registered" | The data hash was already anchored | Not an error when the record owner is the expected owner: `anchor_hash` returns the existing record. With `storage_ref`, the record must already link the same reference; otherwise it is an error, and only the owner can link one with `set_storage_ref` when the record has none. An error when another address owns it: change the content, upload it again, and anchor the new data hash |
+| "already exists" / "already registered" revert on `record_transform` | `new_hash` was pre-anchored via `anchor_hash` | Do NOT anchor `new_hash` before `record_transform` — it auto-registers. Re-upload the data to get a fresh data hash. |
 | "Transformation already recorded" on `record_transform` | Same `(original → new)` pair was already recorded | Not an error — `record_transform` returns the existing link without spending gas. Use `get_provenance_chain` to verify. |
-| `get_provenance_chain` output starts with `INCOMPLETE` | A node's record or links could not be read, `max_depth` stopped the walk, or the event index could not be built | Follow the `Retry:` line in the banner: call `get_provenance_chain` on the named hash, or with a larger `max_depth` |
+| `get_provenance_chain` output starts with `INCOMPLETE` | A node's record or links could not be read, `max_depth` stopped the walk, or the event index could not be built | Follow the `Retry:` line in the banner: call `get_provenance_chain` on the named data hash, or with a larger `max_depth` |
 | "data not registered" | `original_hash` not anchored | Call `anchor_hash` on the original first, then retry `record_transform` |
-| "too few sources" on `record_merge_transform` | Fewer than 2 source hashes provided | Provide at least 2 source hashes |
-| "too many sources" on `record_merge_transform` | More than 50 source hashes provided | Split into multiple merge operations |
+| "too few sources" on `record_merge_transform` | Fewer than 2 source data hashes provided | Provide at least 2 source data hashes |
+| "too many sources" on `record_merge_transform` | More than 50 source data hashes provided | Split into multiple merge operations |
 | "Swarm reference already set" on `set_storage_ref` | A Swarm reference is already linked to this data hash | Swarm references are set-once. Use `get_provenance` to see the existing reference |
 | "Not found — data hash is NOT registered" on `verify_hash` or `get_provenance`, or "No provenance chain found" on `get_provenance_chain` | No record uses this value as its key. A record anchored with the Swarm Provenance CLI or an older workflow may be keyed by its Swarm reference | Pass the Swarm reference as `data_hash`. `lookup_by_storage_ref` finds a record whose `storage_ref` holds the value you pass |
 | "not owner" / "unauthorized" | Wrong wallet for this data | Only the wallet that owns the record can transform it |
@@ -344,14 +344,14 @@ If the output starts with `INCOMPLETE`, the lineage is partial. Do not treat it 
 
 | Term | Definition |
 |------|-----------|
-| **Data hash** | The SHA-256 of the data, 64 hex characters. The key of an on-chain record: `data_hash` in `anchor_hash`, `verify_hash`, `get_provenance`, `get_provenance_chain` and `set_storage_ref` (`swarm_hash` is its deprecated old name in the first four), and the hashes in `record_transform` and `record_merge_transform` |
+| **Data hash** | The SHA-256 of the data, 64 hex characters. The key of an on-chain record: `data_hash` in `anchor_hash`, `verify_hash`, `get_provenance`, `get_provenance_chain` and `set_storage_ref` (`swarm_hash` is its deprecated old name in the first four), and the data hashes in `record_transform` and `record_merge_transform` |
 | **Swarm reference** | The Swarm content address that `upload_data` returns, 64 hex characters (128 when encrypted). Taken by `download_data`, `storage_ref` and `lookup_by_storage_ref` |
 | **Stamp** | Prepaid storage ticket (BZZ) — configured by duration (hours) and size (small/medium/large) |
 | **Anchor** | Registering a data hash on the blockchain via `anchor_hash` |
 | **Linked Swarm reference** | The Swarm reference linked to an on-chain data hash, stored in the contract's storageRef field (`storage_ref`), 64 hex characters. Set via `anchor_hash` (with `storage_ref`) or `set_storage_ref`. Set-once, immutable. Enables `lookup_by_storage_ref` reverse lookup |
-| **Transformation** | On-chain link between an original hash and a derived hash, recorded via `record_transform` |
-| **Merge transformation** | On-chain N-to-1 link combining multiple source hashes into one, recorded via `record_merge_transform` |
-| **Lineage / Provenance chain** | The full tree of transformations reachable from any hash (walks both directions), retrieved via `get_provenance_chain` |
+| **Transformation** | On-chain link between an original data hash and a derived data hash, recorded via `record_transform` |
+| **Merge transformation** | On-chain N-to-1 link combining multiple source data hashes into one, recorded via `record_merge_transform` |
+| **Lineage / Provenance chain** | The full tree of transformations reachable from any data hash (walks both directions), retrieved via `get_provenance_chain` |
 | **DAG** | Directed Acyclic Graph — the structure of transformation lineage (branching, no cycles) |
 | **Gas** | ETH spent to execute blockchain transactions (`anchor_hash`, `record_transform`, `record_merge_transform`, `set_storage_ref`) |
 | **Quote** | The answer of a chain write when confirmation is required: the action and its cost, with a single-use `quote_id`. Nothing is sent until the tool is called again with `confirm: true` and that `quote_id` |

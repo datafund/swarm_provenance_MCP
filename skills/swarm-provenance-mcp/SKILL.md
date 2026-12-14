@@ -1,11 +1,11 @@
 ---
 name: swarm-provenance-mcp
-description: Install, configure and connect the Swarm Provenance MCP server, then verify a provenance receipt, upload data to Swarm on the free tier and anchor hashes on-chain within a gas budget, asking the user before any tool spends funds.
+description: Install, configure and connect the Swarm Provenance MCP server, then verify a provenance receipt, upload data to Swarm on the free tier and anchor data hashes on-chain within a gas budget, asking the user before any tool spends funds.
 ---
 
 # Swarm Provenance MCP server
 
-The Swarm Provenance MCP server (`swarm-provenance-mcp`) gives you MCP tools that store small data on Swarm through a gateway, download it again, and register hashes on the DataProvenance contract. This skill covers installation, configuration, the spending rules and the first verification. For the tool workflows, read the server's own guide, the MCP resource `provenance://skills` (see [Tool workflows](#tool-workflows)).
+The Swarm Provenance MCP server (`swarm-provenance-mcp`) gives you MCP tools that store small data on Swarm through a gateway, download it again, and register data hashes on the DataProvenance contract. This skill covers installation, configuration, the spending rules and the first verification. For the tool workflows, read the server's own guide, the MCP resource `provenance://skills` (see [Tool workflows](#tool-workflows)).
 
 ## Status
 
@@ -209,7 +209,7 @@ With `CHAIN_ENABLED=true`, a funded wallet and the caps set, call `chain_balance
 
 ## Lineage
 
-Lineage records link a new data hash (the SHA-256 of the new data) to its parents on-chain: a transformation links one original to one new hash, and a merge links 2 to 50 sources to one new hash. All three tools are in v0.2.0 and on `development`:
+Lineage records link a new data hash (the SHA-256 of the new data) to its parents on-chain: a transformation links one original to one new data hash, and a merge links 2 to 50 sources to one new data hash. All three tools are in v0.2.0 and on `development`:
 
 - `record_transform` writes a transformation (`original_hash`, `new_hash`, `description`). The original must be anchored, owned by the wallet and `ACTIVE`. `restrict_original: true` also sets the original's status to restricted and sends a second transaction. This server has no tool to undo it; the owner wallet (or a contract operator) can change the status back with a direct contract call (`setDataStatus`, or `operatorSetDataStatus` for an operator). Treat it as permanent unless the user plans that call. While the original is RESTRICTED, a further `record_transform` or `record_merge_transform` that uses it reverts ("Data is not active" or "Source data is not active") until the owner sets it back to ACTIVE.
 - `record_merge_transform` writes a merge (`source_hashes`, `new_hash`, `description`, `new_data_type`). Every source must be anchored, owned by the wallet and `ACTIVE`. It needs contract v2 or later; the default `base-sepolia` contract (v4) has it. Use contract v3 or v4 with this server, because the tools that read a record do not work on v1 and v2 (see Contract versions in the README).

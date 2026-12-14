@@ -412,7 +412,9 @@ OLD_HEADLINES = re.compile(
     r"|tools for this hash\b|anchor the new hash\b|If the hash is\b"
     r"|(?<!data )hashes that will be|on a hash that will be|on the new hash\b"
     r"|original hash must|source hashes must|child hash not recorded"
-    r"|original to new hash",
+    r"|original to new hash"
+    # Round 3 of #345: the get_provenance_chain description.
+    r"|or root hash|(?<!data )parent hashes|names those hashes",
     re.M,
 )
 OLD_DOC_TERMS = re.compile(
@@ -559,3 +561,92 @@ class TestAgentDocs:
         text = path.read_text("utf-8")
         assert "may be keyed by its Swarm reference" in text
         assert "Swarm reference as `data_hash`" in text
+
+
+# --- everything list_tools and the prompts return ---
+
+# "hash" or "hashes" not preceded by "data" (or Tx/SHA-256): a bare "hash"
+# for the record key.
+BARE_HASH = re.compile(
+    r"(?<!data )(?<!Data )(?<!Tx )(?<!SHA-256 )\b[Hh]ash(es)?\b(?![_\w])"
+)
+# Documented exceptions, where "hash" names something other than the record
+# key: the notary-signed document, the zero value, the input format and the
+# Swarm content address.
+BARE_HASH_EXCEPTIONS = re.compile(
+    r"the hash of the (stored )?signed document|zero hash|hash format"
+    r"|content by its hash"
+)
+
+
+def _schema_descriptions(prefix, schema):
+    if isinstance(schema, dict):
+        if isinstance(schema.get("description"), str):
+            yield prefix, schema["description"]
+        for key, value in schema.items():
+            yield from _schema_descriptions(f"{prefix}.{key}", value)
+    elif isinstance(schema, list):
+        for i, value in enumerate(schema):
+            yield from _schema_descriptions(f"{prefix}[{i}]", value)
+
+
+PROMPT_ARGUMENTS = {
+    "provenance-upload": {"data": "x", "content_type": "text/plain"},
+    "provenance-verify": {"reference": "a" * 64},
+    "stamp-management": {},
+    "provenance-chain-workflow": {"data": "x", "transform_description": "y"},
+}
+
+
+async def _agent_texts(chain_enabled):
+    from mcp.types import GetPromptRequest, ListPromptsRequest, ListToolsRequest
+
+    from swarm_provenance_mcp import server
+
+    texts = []
+    with patch.object(server.settings, "chain_enabled", chain_enabled):
+        srv = server.create_server()
+        res = await srv.request_handlers[ListToolsRequest](
+            ListToolsRequest(method="tools/list")
+        )
+        tools = (res.root if hasattr(res, "root") else res).tools
+        for tool in tools:
+            texts.append((f"{tool.name}.description", tool.description))
+            texts += list(_schema_descriptions(tool.name, tool.inputSchema))
+        res = await srv.request_handlers[ListPromptsRequest](
+            ListPromptsRequest(method="prompts/list")
+        )
+        prompts = (res.root if hasattr(res, "root") else res).prompts
+        assert {p.name for p in prompts} == set(PROMPT_ARGUMENTS)
+        for prompt in prompts:
+            texts.append((f"prompt {prompt.name}", prompt.description or ""))
+            res = await srv.request_handlers[GetPromptRequest](
+                GetPromptRequest(
+                    method="prompts/get",
+                    params={
+                        "name": prompt.name,
+                        "arguments": PROMPT_ARGUMENTS[prompt.name],
+                    },
+                )
+            )
+            messages = (res.root if hasattr(res, "root") else res).messages
+            for i, message in enumerate(messages):
+                texts.append((f"prompt {prompt.name} [{i}]", message.content.text))
+    return texts
+
+
+class TestToolAndPromptTexts:
+    @pytest.mark.parametrize("chain_enabled", [None, True, False])
+    async def test_no_bare_hash_for_the_record_key(self, chain_enabled):
+        texts = await _agent_texts(chain_enabled)
+        assert len(texts) > 20
+        bad = [
+            (where, text[max(0, m.start() - 40) : m.end() + 20])
+            for where, text in texts
+            for m in BARE_HASH.finditer(BARE_HASH_EXCEPTIONS.sub("", text))
+        ]
+        assert bad == []
+
+    async def test_chain_tools_are_scanned(self):
+        names = {w.split(".")[0] for w, _ in await _agent_texts(True)}
+        assert {"get_provenance_chain", "record_merge_transform"} <= names

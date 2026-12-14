@@ -125,7 +125,7 @@ Our Swarm Provenance MCP server provides these 20 tools. The 5 read-only chain t
 - `verify_hash` - Check if a data hash is registered on-chain *(on by default, read-only)*
 - `get_provenance` - Retrieve the full on-chain provenance record of a data hash *(on by default, read-only)*
 - `record_transform` - Record data transformation linking the original data hash to the new data hash *(requires `CHAIN_ENABLED=true` + wallet key, costs gas)*
-- `record_merge_transform` - Record an N-to-1 merge of 2 to 50 anchored source hashes into one new hash *(requires `CHAIN_ENABLED=true` + wallet key, costs gas)*
+- `record_merge_transform` - Record an N-to-1 merge of 2 to 50 anchored source data hashes into one new data hash *(requires `CHAIN_ENABLED=true` + wallet key, costs gas)*
 - `get_provenance_chain` - Follow transformation lineage tree *(on by default, read-only)*
 - `set_storage_ref` - Attach a Swarm reference to an existing on-chain record, set once, owner only *(requires `CHAIN_ENABLED=true` + wallet key, costs gas)*
 - `lookup_by_storage_ref` - Find the on-chain record linked to a Swarm reference *(on by default, read-only)*

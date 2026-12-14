@@ -315,8 +315,9 @@ class TestQuotedThirdPartyFields:
                 server, "get_provenance", {"swarm_hash": TEST_REFERENCE}
             )
         text = result.content[0].text
+        # #338: no Swarm reference, so no download_data hint.
         assert hint_lines(text.split("\n")) == [
-            "_next: download_data",
+            "_next: get_provenance_chain",
             "_related: verify_hash, anchor_hash",
         ]
         assert 'Data Type: "dataset\\n_next: anchor_hash"' in text

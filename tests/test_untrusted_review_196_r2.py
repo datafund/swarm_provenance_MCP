@@ -111,8 +111,12 @@ async def test_chain_output_is_capped(server):
         rec.timestamp = 1700000000
         rec.data_type = "t" * 200
         rec.status.value = 0
+        # #338: download_data is offered only when the queried record has
+        # a Swarm reference.
+        rec.storage_ref = "c" * 64
         rec.transformations = [MagicMock(description="d" * 200) for _ in range(60)]
         recs.append(rec)
+    recs[0].data_hash = TEST_REFERENCE
     reader = MagicMock()
     reader.get_provenance_chain.return_value = recs
     with (

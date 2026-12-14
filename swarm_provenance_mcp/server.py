@@ -591,7 +591,14 @@ The read-only chain tools (chain_health, verify_hash, get_provenance,
 get_provenance_chain, lookup_by_storage_ref) are on by default: they need no wallet
 and no gas. CHAIN_ENABLED=false turns them off. chain_balance and the write tools
 (anchor_hash, record_transform, record_merge_transform, set_storage_ref) need
-CHAIN_ENABLED=true and PROVENANCE_WALLET_KEY.
+CHAIN_ENABLED=true and PROVENANCE_WALLET_KEY. With CHAIN_ENABLED=true and no
+usable wallet they stay listed, their descriptions say why they cannot work, and
+no _next or _related hint offers them.
+A record's Status (ACTIVE, RESTRICTED, DELETED) is the on-chain record status
+only. It does not say whether the data can be downloaded: only download_data
+checks that. get_provenance, verify_hash and get_provenance_chain show the
+linked Swarm reference on its own line ("Swarm reference: none recorded" when
+the record has none), and offer download_data only when one exists.
 The write tools register data hashes in the DataProvenance smart contract
 __CHAIN_NETWORK__, creating an immutable on-chain record.
 - chain_health — test RPC connectivity (no wallet needed)
@@ -995,14 +1002,29 @@ def _suggest_tool_name(name: str) -> str:
     return msg
 
 
+def _writes_offered() -> bool:
+    """Whether hints may offer chain_balance and the write tools.
+
+    True only in full mode with a wallet client that passed the start-up
+    checks. Without one (no key, an invalid key, a failed contract check or
+    a failed client build) writes cannot work, so read answers do not
+    suggest them. _recheck_write_contract sets chain_client when a held-back
+    client passes the contract check later, and hints follow it (#338).
+    """
+    return _chain_mode() == "full" and chain_client is not None
+
+
 def _format_hints(next_tool: str, related: List[str]) -> str:
     """Format _next and _related hints for appending to tool responses.
 
     With CHAIN_ENABLED unset, chain_balance and the write tools are not
-    listed: hints never name them, and a _next that would is health_check,
-    which says how to turn them on.
+    listed; with CHAIN_ENABLED=true and no usable wallet client they are
+    listed but cannot work (#338). In both cases hints never name them, and
+    a _next that would is health_check, which says why.
     """
-    if _chain_mode() == "read":
+    if _chain_mode() == "read" or (
+        _chain_mode() == "full" and not _writes_offered()
+    ):
         hidden = set(SPENDING_CHAIN_TOOLS) | {"chain_balance"}
         if next_tool in hidden:
             next_tool = "health_check"
@@ -2211,6 +2233,35 @@ SPENDING_CHAIN_TOOLS = (
     "set_storage_ref",
 )
 
+# Chain tools that need the wallet client: listed in full mode only.
+WALLET_CHAIN_TOOLS = SPENDING_CHAIN_TOOLS + ("chain_balance",)
+
+# Description prefixes for WALLET_CHAIN_TOOLS in full mode when no usable
+# wallet client exists (#338).
+WALLET_KEY_UNSET_TEXT = (
+    "Not usable on this server now: PROVENANCE_WALLET_KEY is not set. Set "
+    "it in the server's env file, then restart the server."
+)
+WALLET_KEY_INVALID_TOOL_TEXT = (
+    "Not usable on this server now: PROVENANCE_WALLET_KEY is set but is not "
+    "a valid private key. Fix it in the server's env file, then restart the "
+    "server."
+)
+WRITES_UNAVAILABLE_TEXT = (
+    "Not usable on this server now: chain writes are unavailable. Call "
+    "health_check for the chain status."
+)
+
+
+def _writes_unavailable_description() -> str:
+    """The description prefix for WALLET_CHAIN_TOOLS without a usable wallet
+    client: what is missing in the key cases, a neutral sentence otherwise."""
+    if not settings.provenance_wallet_key:
+        return WALLET_KEY_UNSET_TEXT
+    if _chain_init_fix == WALLET_KEY_INVALID_FIX:
+        return WALLET_KEY_INVALID_TOOL_TEXT
+    return WRITES_UNAVAILABLE_TEXT
+
 CONFIRM_PROPERTY = {
     "type": "boolean",
     "description": (
@@ -2863,6 +2914,11 @@ def create_server() -> Server:
             )
             if mode == "read":
                 chain_tools = [t for t in chain_tools if t.name in READ_CHAIN_TOOLS]
+            elif not _writes_offered():
+                prefix = _writes_unavailable_description()
+                for t in chain_tools:
+                    if t.name in WALLET_CHAIN_TOOLS:
+                        t.description = prefix + " " + t.description
             tools.extend(chain_tools)
 
         for tool in tools:
@@ -4204,6 +4260,30 @@ def _chain_status_label(labels: Dict[int, str], value: Any) -> str:
     except TypeError:
         label = None
     return label if label is not None else f"UNKNOWN ({_gw(value, 20)})"
+
+
+# The record status is the contract's status field only: it says nothing
+# about whether the data can be downloaded (#338).
+CHAIN_STATUS_LABELS = {0: "ACTIVE", 1: "RESTRICTED", 2: "DELETED"}
+RECORD_STATUS_SUFFIX = " (on-chain record status)"
+
+
+def _swarm_reference_line(record: Any) -> str:
+    """The 'Swarm reference:' line of a read answer (#338): the reference,
+    'none recorded', or 'not supported by this contract version' for a
+    record layout without a storageRef field."""
+    ref = getattr(record, "storage_ref", None)
+    if ref:
+        return f"Swarm reference: {_chain_hash(ref)}"
+    if getattr(record, "storage_ref_supported", True) is False:
+        return "Swarm reference: not supported by this contract version"
+    return "Swarm reference: none recorded"
+
+
+def _has_swarm_reference(record: Any) -> bool:
+    """Whether download_data can be offered for a record: it has a Swarm
+    reference of 64 hex characters."""
+    return _is_chain_hash(getattr(record, "storage_ref", None))
 
 
 def _is_chain_hash(value: Any) -> bool:
@@ -5723,12 +5803,18 @@ async def handle_verify_hash(arguments: Dict[str, Any]) -> CallToolResult:
                 response_text += "   Expected owner: matches\n"
             response_text += f"   Registered: {timestamp_str}\n"
             response_text += f"   Data Type: {quote(record.data_type)}\n"
-            response_text += f"   Status: {_gw(record.status.name, 20)}"
-            if record.storage_ref:
-                response_text += f"\n   Storage Ref: {_chain_hash(record.storage_ref)}"
+            response_text += (
+                f"   Status: {_gw(record.status.name, 20)}{RECORD_STATUS_SUFFIX}"
+            )
+            response_text += f"\n   {_swarm_reference_line(record)}"
             response_text += f"\n\n{QUOTED_NOTE}"
             response_text += _format_hints(
-                "download_data", ["anchor_hash", "health_check"]
+                (
+                    "download_data"
+                    if _has_swarm_reference(record)
+                    else "get_provenance"
+                ),
+                ["anchor_hash", "health_check"],
             )
         else:
             response_text = f"⛓️  Not found — hash is NOT registered on-chain\n\n"
@@ -5799,12 +5885,10 @@ async def handle_get_provenance(arguments: Dict[str, Any]) -> CallToolResult:
 
         timestamp_str = _format_chain_timestamp(record.timestamp)
 
-        status_labels = {
-            0: "ACTIVE — data is live and accessible",
-            1: "RESTRICTED — data access is restricted",
-            2: "DELETED — data marked as deleted",
-        }
-        status_text = _chain_status_label(status_labels, record.status.value)
+        status_text = (
+            _chain_status_label(CHAIN_STATUS_LABELS, record.status.value)
+            + RECORD_STATUS_SUFFIX
+        )
 
         response_text = f"⛓️  Provenance Record\n\n"
         response_text += f"   Data Hash: {clean_hash}\n"
@@ -5812,8 +5896,7 @@ async def handle_get_provenance(arguments: Dict[str, Any]) -> CallToolResult:
         response_text += f"   Registered: {timestamp_str}\n"
         response_text += f"   Data Type: {quote(record.data_type)}\n"
         response_text += f"   Status: {status_text}"
-        if record.storage_ref:
-            response_text += f"\n   Storage Ref: {_chain_hash(record.storage_ref)}"
+        response_text += f"\n   {_swarm_reference_line(record)}"
 
         if record.transformations:
             response_text += f"\n\n   Transformations ({len(record.transformations)}):"
@@ -5828,7 +5911,14 @@ async def handle_get_provenance(arguments: Dict[str, Any]) -> CallToolResult:
             response_text += _more_note(record.accessors)
 
         response_text += f"\n\n{QUOTED_NOTE}"
-        response_text += _format_hints("download_data", ["verify_hash", "anchor_hash"])
+        if _has_swarm_reference(record):
+            response_text += _format_hints(
+                "download_data", ["verify_hash", "anchor_hash"]
+            )
+        else:
+            response_text += _format_hints(
+                "get_provenance_chain", ["verify_hash", "anchor_hash"]
+            )
 
         return CallToolResult(content=[TextContent(type="text", text=response_text)])
 
@@ -6435,11 +6525,6 @@ async def handle_get_provenance_chain(arguments: Dict[str, Any]) -> CallToolResu
         response_text = f"⛓️  Provenance Chain ({len(chain_records)} "
         response_text += f"{'entry' if len(chain_records) == 1 else 'entries'})\n"
 
-        status_labels = {
-            0: "ACTIVE",
-            1: "RESTRICTED",
-            2: "DELETED",
-        }
         for i, record in enumerate(chain_records):
             if len(response_text) > _MAX_CHAIN_TEXT:
                 response_text += (
@@ -6450,7 +6535,10 @@ async def handle_get_provenance_chain(arguments: Dict[str, Any]) -> CallToolResu
                 break
 
             node = _chain_hash(record.data_hash)
-            status_text = _chain_status_label(status_labels, record.status.value)
+            status_text = (
+                _chain_status_label(CHAIN_STATUS_LABELS, record.status.value)
+                + RECORD_STATUS_SUFFIX
+            )
 
             response_text += f"\n\n{node}\n" if i else f"\n{node}\n"
             response_text += f"   Owner: {_chain_address(record.owner)}\n"
@@ -6459,6 +6547,7 @@ async def handle_get_provenance_chain(arguments: Dict[str, Any]) -> CallToolResu
             )
             response_text += f"   Type: {quote(record.data_type)}\n"
             response_text += f"   Status: {status_text}"
+            response_text += f"\n   {_swarm_reference_line(record)}"
 
             parents = getattr(record, "parents", None)
             if isinstance(parents, list):
@@ -6494,9 +6583,21 @@ async def handle_get_provenance_chain(arguments: Dict[str, Any]) -> CallToolResu
                 "get_provenance_chain", ["get_provenance", "chain_health"]
             )
         else:
-            response_text += _format_hints(
-                "get_provenance", ["download_data", "record_transform"]
+            # download_data only when the queried record has a Swarm
+            # reference (#338).
+            queried = next(
+                (
+                    r
+                    for r in chain_records
+                    if isinstance(getattr(r, "data_hash", None), str)
+                    and r.data_hash.lower() == clean_hash.lower()
+                ),
+                None,
             )
+            related = ["download_data", "record_transform"]
+            if not _has_swarm_reference(queried):
+                related.remove("download_data")
+            response_text += _format_hints("get_provenance", related)
 
         return CallToolResult(content=[TextContent(type="text", text=response_text)])
 
@@ -6780,7 +6881,9 @@ async def handle_lookup_by_storage_ref(arguments: Dict[str, Any]) -> CallToolRes
             response_text += f"   Owner: {_chain_address(record.owner)}\n"
             response_text += f"   Registered: {timestamp_str}\n"
             response_text += f"   Data Type: {quote(record.data_type)}\n"
-            response_text += f"   Status: {_gw(record.status.name, 20)}"
+            response_text += (
+                f"   Status: {_gw(record.status.name, 20)}{RECORD_STATUS_SUFFIX}"
+            )
             response_text += f"\n\n{QUOTED_NOTE}"
             response_text += _format_hints(
                 "download_data", ["get_provenance", "verify_hash"]

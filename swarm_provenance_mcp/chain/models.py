@@ -43,6 +43,13 @@ class ChainProvenanceRecord(BaseModel):
         default=None,
         description="Swarm storage reference linked to this data hash (bytes32 hex, if set)",
     )
+    storage_ref_supported: bool = Field(
+        default=True,
+        description=(
+            "False when the record layout has no storageRef field "
+            "(contracts before v3)"
+        ),
+    )
     transformations: List[ChainTransformation] = Field(
         default_factory=list, description="Transformations derived from this data"
     )

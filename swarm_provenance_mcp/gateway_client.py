@@ -651,7 +651,7 @@ class SwarmGatewayClient:
                   cryptographically sign the data at upload time.
 
         Returns:
-            Upload response with reference hash
+            Upload response with the Swarm reference
 
         Raises:
             RequestException: If the request fails
@@ -689,7 +689,7 @@ class SwarmGatewayClient:
         """Download data from Swarm network.
 
         Args:
-            reference: Swarm reference hash of the data
+            reference: Swarm reference of the data
 
         Returns:
             Raw data bytes

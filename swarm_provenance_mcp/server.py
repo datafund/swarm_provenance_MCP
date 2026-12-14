@@ -598,7 +598,8 @@ __CHAIN_NETWORK__, creating an immutable on-chain record.
 - chain_balance — check wallet ETH balance with funding guidance when low
 - anchor_hash — register a data hash on-chain, optionally with a storage_ref (the Swarm reference) for bidirectional lookup (costs gas, requires funded wallet)
 - verify_hash — check if a data hash is registered on-chain (read-only, no gas)
-- get_provenance — retrieve full provenance record: owner, timestamp, data type, status, storage ref, transformations, accessors (read-only)
+- get_provenance — retrieve full provenance record: owner, timestamp, data type,
+  status, Swarm reference (storage_ref), transformations, accessors (read-only)
 - record_transform — record data transformation linking original to new hash, creating lineage (costs gas; optionally restricts original)
 - get_provenance_chain — follow transformation lineage for a hash, building a tree of how data evolved (read-only)
 - set_storage_ref — attach a Swarm reference to an existing on-chain record (set-once, owner-only, costs gas)
@@ -623,7 +624,7 @@ user's approval) → verify_hash
 The data hash is the SHA-256 of the data, the Swarm reference is what upload_data
 returned.
 
-CHAIN WORKFLOW — store with storage reference linking:
+CHAIN WORKFLOW — store and link the Swarm reference:
 health_check → list_stamps (use a "Usable" stamp if there is one) → purchase_stamp
 (only if none is usable, after the user's approval) → upload_data
 → anchor_hash(data_hash=<data hash>, storage_ref=<Swarm reference>; after the
@@ -717,6 +718,17 @@ def _owner_matches(record_owner: Any, expected: Any) -> bool:
     )
 
 
+# Not-found answers of verify_hash, get_provenance and get_provenance_chain
+# (#315): records anchored with the Swarm Provenance CLI or an older workflow
+# may use the Swarm reference as the record key.
+NOT_FOUND_KEY_HINT = (
+    "\n\n   A record anchored with the Swarm Provenance CLI or an older "
+    "workflow may be keyed by its Swarm reference: pass that reference as "
+    "data_hash.\n   lookup_by_storage_ref finds a record whose storage_ref "
+    "holds the value you pass."
+)
+
+
 def _format_chain_timestamp(value: Any) -> str:
     """A chain-supplied Unix timestamp as a UTC date, or "unknown" when it is
     not a positive integer in the printable range."""
@@ -782,19 +794,19 @@ def _clean_gateway_batch_id(value: Any) -> Optional[str]:
 
 
 def validate_and_clean_reference_hash(reference: str) -> str:
-    """Validate and clean reference hash, removing 0x prefix if present.
+    """Validate and clean a data hash or Swarm reference, removing a 0x prefix.
 
     Args:
-        reference: The reference hash to validate
+        reference: The data hash or Swarm reference to validate
 
     Returns:
-        Cleaned reference hash without 0x prefix
+        The value without 0x prefix
 
     Raises:
-        ValueError: If reference hash format is invalid
+        ValueError: If the format is invalid
     """
     if not reference:
-        raise ValueError("Reference hash cannot be empty")
+        raise ValueError("Expected a data hash or Swarm reference, got an empty value")
 
     # Remove 0x prefix if present
     if reference.startswith("0x") or reference.startswith("0X"):
@@ -5305,7 +5317,7 @@ def _check_anchor_inputs(
     """Refuse anchor_hash input the contract reverts on or that registers
     something other than what was asked, before any quote or transaction.
     These are the rules of the SDK's anchor and anchorFor (#167), plus the
-    zero storage ref, which the contract accepts without linking anything.
+    zero storage_ref, which the contract accepts without linking anything.
 
     Raises:
         ValueError: With the reason, for the "Validation error" result.
@@ -5336,7 +5348,7 @@ def _check_anchor_inputs(
         if storage_ref.lower() == ZERO_HASH_HEX:
             raise ValueError(
                 "storage_ref is the zero hash, which links nothing. Omit "
-                "storage_ref or pass a real storage reference."
+                "storage_ref or pass a real Swarm reference."
             )
         if storage_ref.lower() == data_hash.lower():
             raise ValueError("storage_ref must differ from data_hash")
@@ -5419,12 +5431,12 @@ async def handle_anchor_hash(arguments: Dict[str, Any]) -> CallToolResult:
                 chain_client.anchor, clean_hash, data_type, storage_ref
             )
 
-        response_text = f"⛓️  Hash anchored on-chain\n\n"
+        response_text = "⛓️  Data hash anchored on-chain\n\n"
         response_text += f"   Data Hash: {result.swarm_hash}\n"
         response_text += f"   Data Type: {result.data_type}\n"
         response_text += f"   Owner: {result.owner}\n"
         if result.storage_ref:
-            response_text += f"   Storage Ref: {result.storage_ref}\n"
+            response_text += f"   Swarm reference: {result.storage_ref}\n"
         response_text += f"   Tx Hash: {result.tx_hash}\n"
         response_text += f"   Block: {result.block_number:,}\n"
         response_text += f"   Gas Used: {result.gas_used:,}"
@@ -5491,7 +5503,7 @@ async def handle_anchor_hash(arguments: Dict[str, Any]) -> CallToolResult:
             timestamp_str = _format_chain_timestamp(e.timestamp)
 
             if not _owner_matches(e.owner, expected_owner):
-                msg = "Hash already registered on-chain by a different owner\n\n"
+                msg = "Data hash already registered on-chain by a different owner\n\n"
                 msg += f"   Data Hash: {clean_hash}\n"
                 msg += f"   Record owner: {_chain_address(e.owner)}\n"
                 msg += f"   Expected owner: {_chain_address(expected_owner)}\n"
@@ -5518,24 +5530,24 @@ async def handle_anchor_hash(arguments: Dict[str, Any]) -> CallToolResult:
 
             if storage_ref and not _same_hash(e.storage_ref, storage_ref):
                 # The record is the expected owner's, but the requested
-                # storage ref is not linked to it: reporting success would
-                # drop the storage ref without a word (#167).
+                # Swarm reference is not linked to it: reporting success would
+                # drop it without a word (#167).
                 msg = (
-                    "Hash already registered on-chain, but the storage "
+                    "Data hash already registered on-chain, but the Swarm "
                     "reference was not linked\n\n"
                 )
                 msg += f"   Data Hash: {clean_hash}\n"
                 msg += f"   Owner: {_chain_address(e.owner)}\n"
-                msg += f"   Requested storage ref: {storage_ref}\n"
+                msg += f"   Requested Swarm reference: {storage_ref}\n"
                 msg += (
-                    "   Existing storage ref: "
+                    "   Existing Swarm reference: "
                     f"{_chain_hash(e.storage_ref) if e.storage_ref else 'none'}\n"
                 )
                 msg += f"   Registered: {timestamp_str}\n"
                 msg += f"   Data Type: {quote(e.data_type)}\n\n"
                 msg += (
                     "No transaction was sent. Only the record owner can set "
-                    "a storage reference, and only once. If the record has "
+                    "a Swarm reference, and only once. If the record has "
                     "none, the owner can set it with set_storage_ref. Use "
                     "get_provenance to see the record. To link a different "
                     "reference, change the content, upload it again, and "
@@ -5560,13 +5572,13 @@ async def handle_anchor_hash(arguments: Dict[str, Any]) -> CallToolResult:
             # this output must stay byte-identical to the code before #167
             # (tests/fixtures/anchor_hash_golden_167.json). Add lines only
             # under "if owner and storage_ref".
-            response_text = f"⛓️  Hash already registered on-chain\n\n"
+            response_text = "⛓️  Data hash already registered on-chain\n\n"
             response_text += f"   Data Hash: {clean_hash}\n"
             response_text += f"   Owner: {_chain_address(e.owner)}\n"
             if owner and storage_ref:
                 # The record links the requested ref (checked above). The
                 # no-owner output stays as it was.
-                response_text += f"   Storage Ref: {storage_ref}\n"
+                response_text += f"   Swarm reference: {storage_ref}\n"
             response_text += f"   Registered: {timestamp_str}\n"
             response_text += f"   Data Type: {quote(e.data_type)}"
             response_text += f"\n\n{QUOTED_NOTE}"
@@ -5697,7 +5709,10 @@ async def handle_verify_hash(arguments: Dict[str, Any]) -> CallToolResult:
             timestamp_str = _format_chain_timestamp(record.timestamp)
 
             if expected_owner and not _owner_matches(record.owner, expected_owner):
-                msg = "Owner mismatch: the hash is registered to a different owner\n\n"
+                msg = (
+                    "Owner mismatch: the data hash is registered to a different "
+                    "owner\n\n"
+                )
                 msg += f"   Data Hash: {clean_hash}\n"
                 msg += f"   Record owner: {_chain_address(record.owner)}\n"
                 msg += f"   Expected owner: {expected_owner}\n"
@@ -5716,7 +5731,7 @@ async def handle_verify_hash(arguments: Dict[str, Any]) -> CallToolResult:
                     isError=True,
                 )
 
-            response_text = f"⛓️  Verified — hash IS registered on-chain\n\n"
+            response_text = "⛓️  Verified — data hash IS registered on-chain\n\n"
             response_text += f"   Data Hash: {clean_hash}\n"
             response_text += f"   Owner: {_chain_address(record.owner)}\n"
             if expected_owner:
@@ -5731,8 +5746,9 @@ async def handle_verify_hash(arguments: Dict[str, Any]) -> CallToolResult:
                 "download_data", ["anchor_hash", "health_check"]
             )
         else:
-            response_text = f"⛓️  Not found — hash is NOT registered on-chain\n\n"
+            response_text = "⛓️  Not found — data hash is NOT registered on-chain\n\n"
             response_text += f"   Data Hash: {clean_hash}"
+            response_text += NOT_FOUND_KEY_HINT
             response_text += _format_hints(
                 "anchor_hash", ["upload_data", "health_check"]
             )
@@ -5855,8 +5871,9 @@ async def handle_get_provenance(arguments: Dict[str, Any]) -> CallToolResult:
         if DataNotRegisteredError and isinstance(e, DataNotRegisteredError):
             # Intentionally NOT isError — "not found" is a valid query result,
             # not a failure. Guide the agent toward anchor_hash instead.
-            response_text = f"⛓️  Not found — hash is NOT registered on-chain\n\n"
+            response_text = "⛓️  Not found — data hash is NOT registered on-chain\n\n"
             response_text += f"   Data Hash: {clean_hash}"
+            response_text += NOT_FOUND_KEY_HINT
             response_text += _format_hints(
                 "anchor_hash", ["upload_data", "health_check"]
             )
@@ -6063,9 +6080,9 @@ async def handle_record_transform(arguments: Dict[str, Any]) -> CallToolResult:
 
         if isinstance(e, DataNotRegisteredError):
             # Intentionally NOT isError — guide the agent to anchor first.
-            response_text = f"⛓️  Original hash is not registered on-chain\n\n"
+            response_text = "⛓️  Original data hash is not registered on-chain\n\n"
             response_text += f"   The original data must be anchored before recording a transformation.\n"
-            response_text += f"   Hash: {e.data_hash}"
+            response_text += f"   Data Hash: {e.data_hash}"
             response_text += _format_hints(
                 "anchor_hash", ["upload_data", "health_check"]
             )
@@ -6298,9 +6315,9 @@ async def handle_record_merge_transform(arguments: Dict[str, Any]) -> CallToolRe
             )
 
         if isinstance(e, DataNotRegisteredError):
-            response_text = f"⛓️  Source hash is not registered on-chain\n\n"
+            response_text = "⛓️  Source data hash is not registered on-chain\n\n"
             response_text += f"   All source hashes must be anchored before recording a merge transformation.\n"
-            response_text += f"   Hash: {e.data_hash}"
+            response_text += f"   Data Hash: {e.data_hash}"
             response_text += _format_hints(
                 "anchor_hash", ["upload_data", "health_check"]
             )
@@ -6422,7 +6439,8 @@ async def handle_get_provenance_chain(arguments: Dict[str, Any]) -> CallToolResu
         if not chain_records:
             response_text = f"⛓️  No provenance chain found\n\n"
             response_text += f"   Data Hash: {clean_hash}\n"
-            response_text += f"   The hash is not registered on-chain."
+            response_text += "   The data hash is not registered on-chain."
+            response_text += NOT_FOUND_KEY_HINT
             response_text += _format_hints(
                 "anchor_hash", ["upload_data", "health_check"]
             )
@@ -6534,7 +6552,7 @@ async def handle_get_provenance_chain(arguments: Dict[str, Any]) -> CallToolResu
 
 
 async def handle_set_storage_ref(arguments: Dict[str, Any]) -> CallToolResult:
-    """Handle set_storage_ref requests — attach a storage reference to an on-chain record.
+    """Handle set_storage_ref requests — attach a Swarm reference to an on-chain record.
 
     Write operation: requires PROVENANCE_WALLET_KEY and gas. Set-once, owner-only.
     """
@@ -6594,9 +6612,9 @@ async def handle_set_storage_ref(arguments: Dict[str, Any]) -> CallToolResult:
             chain_client.set_storage_ref, clean_hash, clean_ref
         )
 
-        response_text = f"⛓️  Storage reference linked\n\n"
+        response_text = "⛓️  Swarm reference linked\n\n"
         response_text += f"   Data Hash: {clean_hash}\n"
-        response_text += f"   Storage Ref: {clean_ref}\n"
+        response_text += f"   Swarm reference: {clean_ref}\n"
         response_text += f"   Tx Hash: {result.tx_hash}\n"
         response_text += f"   Block: {result.block_number:,}\n"
         response_text += f"   Gas Used: {result.gas_used:,}"
@@ -6649,13 +6667,13 @@ async def handle_set_storage_ref(arguments: Dict[str, Any]) -> CallToolResult:
             )
 
         if isinstance(e, StorageRefAlreadySetError):
-            response_text = f"⛓️  Storage reference already set\n\n"
+            response_text = "⛓️  Swarm reference already set\n\n"
             response_text += f"   Data Hash: {e.data_hash}"
             if e.existing_storage_ref:
                 existing = _chain_hash(e.existing_storage_ref)
-                response_text += f"\n   Existing Ref: {existing}"
+                response_text += f"\n   Existing Swarm reference: {existing}"
             response_text += (
-                "\n\n   Storage references are set-once and cannot be changed."
+                "\n\n   Swarm references are set-once and cannot be changed."
             )
             response_text += _format_hints("get_provenance", ["lookup_by_storage_ref"])
             return CallToolResult(
@@ -6665,7 +6683,10 @@ async def handle_set_storage_ref(arguments: Dict[str, Any]) -> CallToolResult:
         if isinstance(e, DataNotRegisteredError):
             response_text = f"⛓️  Not found — data hash is NOT registered on-chain\n\n"
             response_text += f"   Data Hash: {e.data_hash}"
-            response_text += "\n\n   Anchor the hash first with anchor_hash, then set the storage reference."
+            response_text += (
+                "\n\n   Anchor the data hash first with anchor_hash, then set the "
+                "Swarm reference."
+            )
             response_text += _format_hints("anchor_hash", ["health_check"])
             return CallToolResult(
                 content=[TextContent(type="text", text=response_text)],
@@ -6734,7 +6755,7 @@ async def handle_set_storage_ref(arguments: Dict[str, Any]) -> CallToolResult:
 
 
 async def handle_lookup_by_storage_ref(arguments: Dict[str, Any]) -> CallToolResult:
-    """Handle lookup_by_storage_ref requests — reverse lookup by storage reference.
+    """Handle lookup_by_storage_ref requests — reverse lookup by Swarm reference.
 
     Read-only: works without PROVENANCE_WALLET_KEY via a read-only
     ChainClient (no signing needed), with the same RPC failover.
@@ -6773,9 +6794,9 @@ async def handle_lookup_by_storage_ref(arguments: Dict[str, Any]) -> CallToolRes
             timestamp_str = _format_chain_timestamp(record.timestamp)
 
             response_text = (
-                f"⛓️  Found — storage reference is linked to a provenance record\n\n"
+                "⛓️  Found — Swarm reference is linked to a provenance record\n\n"
             )
-            response_text += f"   Storage Ref: {clean_ref}\n"
+            response_text += f"   Swarm reference: {clean_ref}\n"
             response_text += f"   Data Hash: {_chain_hash(record.data_hash)}\n"
             response_text += f"   Owner: {_chain_address(record.owner)}\n"
             response_text += f"   Registered: {timestamp_str}\n"
@@ -6786,8 +6807,11 @@ async def handle_lookup_by_storage_ref(arguments: Dict[str, Any]) -> CallToolRes
                 "download_data", ["get_provenance", "verify_hash"]
             )
         else:
-            response_text = f"⛓️  Not found — no provenance record linked to this storage reference\n\n"
-            response_text += f"   Storage Ref: {clean_ref}"
+            response_text = (
+                "⛓️  Not found — no provenance record linked to this Swarm "
+                "reference\n\n"
+            )
+            response_text += f"   Swarm reference: {clean_ref}"
             response_text += _format_hints(
                 "anchor_hash", ["upload_data", "health_check"]
             )

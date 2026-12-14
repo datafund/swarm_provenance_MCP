@@ -204,7 +204,7 @@ class ChainClient:
     """High-level client for DataProvenance smart contract operations.
 
     Wraps provider, wallet, and contract into a single interface for
-    anchoring Swarm hashes on-chain, recording transformations and access,
+    anchoring data hashes on-chain, recording transformations and access,
     and querying provenance records.
     """
 
@@ -631,10 +631,11 @@ class ChainClient:
         storage_ref: Optional[str] = None,
     ) -> AnchorResult:
         """
-        Anchor a Swarm hash on-chain by registering it in the DataProvenance contract.
+        Anchor a data hash on-chain by registering it in the DataProvenance contract.
 
         Args:
-            swarm_hash: Swarm reference hash (64 hex chars).
+            swarm_hash: The data hash (SHA-256 of the data, 64 hex chars).
+                The parameter keeps its old name.
             data_type: Data type/category (max 64 chars, default 'swarm-provenance').
             storage_ref: Optional storage reference (64 hex chars) to link
                 bidirectionally with the data hash. Enables reverse lookup.
@@ -723,12 +724,12 @@ class ChainClient:
         storage_ref: Optional[str] = None,
     ) -> AnchorResult:
         """
-        Anchor a Swarm hash on behalf of another owner.
+        Anchor a data hash on behalf of another owner.
 
         Caller must be an authorized delegate of the owner.
 
         Args:
-            swarm_hash: Swarm reference hash.
+            swarm_hash: The data hash (SHA-256 of the data).
             owner: Address of the actual data owner.
             data_type: Data type/category.
             storage_ref: Optional storage reference (64 hex chars) to link
@@ -812,10 +813,10 @@ class ChainClient:
         data_types: List[str],
     ) -> AnchorResult:
         """
-        Anchor multiple Swarm hashes in a single transaction.
+        Anchor multiple data hashes in a single transaction.
 
         Args:
-            swarm_hashes: List of Swarm reference hashes.
+            swarm_hashes: List of data hashes.
             data_types: List of data type strings (same length).
 
         Returns:
@@ -1196,7 +1197,7 @@ class ChainClient:
 
         Args:
             data_hash: Hash of the registered data (64 hex chars).
-            storage_ref: Storage reference to link (64 hex chars, e.g. Swarm ref).
+            storage_ref: Swarm reference to link (64 hex chars).
 
         Returns:
             AnchorResult with transaction details.
@@ -1261,7 +1262,7 @@ class ChainClient:
         Read-only — no wallet or gas required.
 
         Args:
-            storage_ref: Storage reference hash (64 hex chars).
+            storage_ref: Swarm reference (64 hex chars).
 
         Returns:
             ChainProvenanceRecord if found, None if no mapping exists.
@@ -1337,10 +1338,10 @@ class ChainClient:
         swarm_hash: str,
     ) -> ChainProvenanceRecord:
         """
-        Get the on-chain provenance record for a Swarm hash.
+        Get the on-chain provenance record for a data hash.
 
         Args:
-            swarm_hash: Swarm reference hash.
+            swarm_hash: The data hash (SHA-256 of the data).
 
         Returns:
             ChainProvenanceRecord with full provenance data.
@@ -1436,10 +1437,10 @@ class ChainClient:
         swarm_hash: str,
     ) -> bool:
         """
-        Verify that a Swarm hash is registered on-chain.
+        Verify that a data hash is registered on-chain.
 
         Args:
-            swarm_hash: Swarm reference hash.
+            swarm_hash: The data hash (SHA-256 of the data).
 
         Returns:
             True if registered, False if not.
@@ -1511,7 +1512,7 @@ class ChainClient:
         Falls back to per-node event scanning when the deploy block is unknown.
 
         Args:
-            swarm_hash: Starting Swarm reference hash.
+            swarm_hash: The data hash to start from.
             max_depth: Maximum traversal depth. None means no limit (capped at 50).
 
         Returns:

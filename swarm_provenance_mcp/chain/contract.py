@@ -52,7 +52,7 @@ def _normalize_hash(data_hash: str) -> bytes:
     """
     Normalize a hex hash string to bytes32.
 
-    Accepts 64-char hex (with or without 0x prefix) or a raw 32-byte Swarm hash.
+    Accepts 64-char hex (with or without 0x prefix) or raw 32 bytes.
 
     Args:
         data_hash: Hex string (e.g., '0xabcd...' or 'abcd...').
@@ -259,7 +259,7 @@ class DataProvenanceContract:
             data_type: Category/type string (max 64 chars).
             actual_owner: Address of the actual data owner.
             sender: Address of the delegate sending the transaction.
-            storage_ref: Optional 64-char hex storage reference.
+            storage_ref: Optional 64-char hex Swarm reference.
 
         Returns:
             Unsigned transaction dict.
@@ -338,7 +338,7 @@ class DataProvenanceContract:
         Args:
             data_hash: 64-char hex hash of the data (content hash, e.g. SHA-256).
             data_type: Category/type string (max 64 chars).
-            storage_ref: 64-char hex storage reference (e.g. Swarm reference).
+            storage_ref: 64-char hex Swarm reference.
             sender: Address of the transaction sender.
 
         Returns:
@@ -368,7 +368,7 @@ class DataProvenanceContract:
 
         Args:
             data_hash: 64-char hex hash of the registered data.
-            storage_ref: 64-char hex storage reference to link.
+            storage_ref: 64-char hex Swarm reference to link.
             sender: Address of the data owner.
 
         Returns:

@@ -68,9 +68,9 @@ One original hash can have **multiple transformations** (branching). Each transf
 
 When `restrict_original=true` is passed to `record_transform`, the original data status changes to RESTRICTED. This server has no tool to undo it; the owner wallet (or a contract operator) can change the status back with a direct contract call (`setDataStatus`, or `operatorSetDataStatus` for an operator). Treat it as permanent unless the user plans that call. While the original is RESTRICTED, a further `record_transform` or `record_merge_transform` that uses it reverts ("Data is not active" or "Source data is not active") until the owner sets it back to ACTIVE. Only restrict when you are certain the original should no longer be directly accessed.
 
-### 7. Storage references are set-once
+### 7. Swarm references are set-once
 
-When a Swarm reference is attached to a data hash as its storage reference (via `anchor_hash` with `storage_ref` or `set_storage_ref`), it **cannot be changed or removed**. This creates an immutable bidirectional link between the data hash and its Swarm reference. Verify the reference is correct before setting it.
+When a Swarm reference is attached to a data hash as its `storage_ref` (via `anchor_hash` with `storage_ref` or `set_storage_ref`), it **cannot be changed or removed**. This creates an immutable bidirectional link between the data hash and its Swarm reference. Verify the reference is correct before setting it.
 
 ### 8. Get the user's approval before anything is spent
 
@@ -325,7 +325,8 @@ If the output starts with `INCOMPLETE`, the lineage is partial. Do not treat it 
 | "data not registered" | `original_hash` not anchored | Call `anchor_hash` on the original first, then retry `record_transform` |
 | "too few sources" on `record_merge_transform` | Fewer than 2 source hashes provided | Provide at least 2 source hashes |
 | "too many sources" on `record_merge_transform` | More than 50 source hashes provided | Split into multiple merge operations |
-| "storage reference already set" on `set_storage_ref` | Storage ref already linked to this hash | Storage refs are set-once — use `get_provenance` to see the existing ref |
+| "Swarm reference already set" on `set_storage_ref` | A Swarm reference is already linked to this data hash | Swarm references are set-once. Use `get_provenance` to see the existing reference |
+| "Not found — data hash is NOT registered" on `verify_hash` or `get_provenance`, or "No provenance chain found" on `get_provenance_chain` | No record uses this value as its key. A record anchored with the Swarm Provenance CLI or an older workflow may be keyed by its Swarm reference | Pass the Swarm reference as `data_hash`. `lookup_by_storage_ref` finds a record whose `storage_ref` holds the value you pass |
 | "not owner" / "unauthorized" | Wrong wallet for this data | Only the wallet that owns the record can transform it |
 | Size exceeded (4KB) | Upload payload too large | Split or compress data before upload |
 | Gateway unreachable | Network or gateway issue | Run `health_check`, check `SWARM_GATEWAY_URL` config |

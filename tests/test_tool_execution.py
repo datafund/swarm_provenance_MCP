@@ -6560,13 +6560,14 @@ class TestAnchorHashWithStorageRef:
         assert not result.isError
         text = result.content[0].text
         assert TEST_STORAGE_REF in text
-        assert "Storage Ref" in text
+        # #315: old label "Storage Ref"
+        assert "Swarm reference" in text
         mock_client.anchor.assert_called_once_with(
             TEST_REFERENCE, "swarm-provenance", TEST_STORAGE_REF
         )
 
     async def test_anchor_without_storage_ref(self, server):
-        """anchor_hash without storage_ref should not show Storage Ref line."""
+        """anchor_hash without storage_ref shows no Swarm reference line."""
         mock_client = MagicMock()
         mock_client.anchor.return_value = self._mock_anchor_result(storage_ref=None)
         mock_client.balance.return_value = self._mock_wallet_info()
@@ -6583,7 +6584,9 @@ class TestAnchorHashWithStorageRef:
 
         assert not result.isError
         text = result.content[0].text
+        # #315: old label "Storage Ref"; neither label appears
         assert "Storage Ref" not in text
+        assert "Swarm reference" not in text
         mock_client.anchor.assert_called_once_with(
             TEST_REFERENCE, "swarm-provenance", None
         )
@@ -6614,7 +6617,8 @@ class TestAnchorHashWithStorageRef:
 
         assert not result.isError
         text = result.content[0].text
-        assert f"Storage Ref: {TEST_STORAGE_REF}" in text
+        # #315: old label "Storage Ref:"
+        assert f"Swarm reference: {TEST_STORAGE_REF}" in text
         assert f"Owner: {delegate_owner}" in text
         mock_client.anchor_for.assert_called_once_with(
             TEST_REFERENCE, delegate_owner, "swarm-provenance", TEST_STORAGE_REF
@@ -6670,7 +6674,8 @@ class TestSetStorageRef:
 
         assert not result.isError
         text = result.content[0].text
-        assert "Storage reference linked" in text
+        # #315: old headline "Storage reference linked"
+        assert "Swarm reference linked" in text
         assert TEST_REFERENCE in text
         assert TEST_STORAGE_REF in text
         assert "55,000" in text

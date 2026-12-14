@@ -495,7 +495,7 @@ Test blockchain RPC connectivity for on-chain provenance. Returns connection sta
 ```
 
 #### `anchor_hash` *(optional — requires `CHAIN_ENABLED=true` and `PROVENANCE_WALLET_KEY`)*
-Register a data hash on the blockchain, creating an immutable provenance record with owner, timestamp, and data type. `data_hash` is the data hash: the SHA-256 of the data. `storage_ref` is the Swarm reference that `upload_data` returned; the two must differ. Example: `upload_data` returns a Swarm reference; for an unsigned upload, the data hash is the SHA-256 of the uploaded bytes (the `SHA-256 of the original bytes` line of `download_data`); then call `anchor_hash(data_hash=<data hash>, storage_ref=<Swarm reference>)`. For a notary-signed upload, the data hash is the SHA-256 of the `data` field as canonical JSON (Python `json.dumps(data, sort_keys=True, separators=(',', ':'))`), the value the notary signs; this server does not compute it, and the `download_data` line is then the hash of the stored signed document. Costs gas. If the hash is already registered to the expected owner (`owner`, or the wallet address), it returns the existing record without error. With `storage_ref`, this holds only when the record already links the same Swarm reference; otherwise it returns an error that shows the existing reference. If another address owns the record, it returns an error that shows both addresses, and it sends no transaction.
+Register a data hash on the blockchain, creating an immutable provenance record with owner, timestamp, and data type. `data_hash` is the data hash: the SHA-256 of the data. `storage_ref` is the Swarm reference that `upload_data` returned; the two must differ. Example: `upload_data` returns a Swarm reference; for an unsigned upload, the data hash is the SHA-256 of the uploaded bytes (the `SHA-256 of the original bytes` line of `download_data`); then call `anchor_hash(data_hash=<data hash>, storage_ref=<Swarm reference>)`. For a notary-signed upload, the data hash is the SHA-256 of the `data` field as canonical JSON (Python `json.dumps(data, sort_keys=True, separators=(',', ':'))`), the value the notary signs; this server does not compute it, and the `download_data` line is then the hash of the stored signed document. Costs gas. If the data hash is already registered to the expected owner (`owner`, or the wallet address), it returns the existing record without error. With `storage_ref`, this holds only when the record already links the same Swarm reference; otherwise it returns an error that shows the existing reference. If another address owns the record, it returns an error that shows both addresses, and it sends no transaction.
 
 **Parameters:**
 - `data_hash` (string, required): The data hash to anchor: the SHA-256 of the data, 64 hex characters. `swarm_hash`, its old name, is deprecated but still accepted
@@ -550,7 +550,7 @@ Retrieve the full on-chain provenance record for a data hash (the SHA-256 of the
 ```
 
 #### `record_transform` *(optional — requires `CHAIN_ENABLED=true` and `PROVENANCE_WALLET_KEY`)*
-Record a data transformation on-chain, linking the original data to its transformed version. Creates a verifiable lineage trail. The original hash must already be anchored. Costs gas. If the same `(original → new)` pair is already recorded, returns the existing link without spending gas (idempotent).
+Record a data transformation on-chain, linking the original data to its transformed version. Creates a verifiable lineage trail. The original data hash must already be anchored. Costs gas. If the same `(original → new)` pair is already recorded, returns the existing link without spending gas (idempotent).
 
 **Parameters:**
 - `original_hash` (string, required): The data hash of the original data: its SHA-256, 64 hex characters (must be already anchored)
@@ -574,7 +574,7 @@ Record a data transformation on-chain, linking the original data to its transfor
 ```
 
 #### `record_merge_transform` *(optional — requires `CHAIN_ENABLED=true` and `PROVENANCE_WALLET_KEY`)*
-Record an N-to-1 merge transformation on-chain, combining multiple source hashes into a single new hash. All source hashes must be already anchored. Costs gas. Needs contract v2 or later; see [Contract versions](#contract-versions). The default Base Sepolia contract supports merges.
+Record an N-to-1 merge transformation on-chain, combining multiple source data hashes into a single new data hash. All source data hashes must be already anchored. Costs gas. Needs contract v2 or later; see [Contract versions](#contract-versions). The default Base Sepolia contract supports merges.
 
 **Parameters:**
 - `source_hashes` (array of strings, required): 2–50 data hashes of the sources to merge (the SHA-256 of each, 64 hex characters)

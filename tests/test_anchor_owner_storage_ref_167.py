@@ -30,6 +30,14 @@ GOLDEN_TERM_CHANGES_315 = [
         "⛓️  Data hash already registered on-chain\n",
     ),
     ("\n   Storage Ref: ", "\n   Swarm reference: "),
+    (
+        "owner-only tools for this hash fail for the expected owner. To anchor "
+        "a record you own, change the content, upload it again, and anchor the "
+        "new hash.",
+        "owner-only tools for this data hash fail for the expected owner. To "
+        "anchor a record you own, change the content, upload it again, and "
+        "anchor the new data hash.",
+    ),
 ]
 
 
@@ -693,9 +701,10 @@ class TestDifferentRefNextStep:
             c.anchor.side_effect = _registered(WALLET, storage_ref=REF2)
 
         _, text, _ = await _call({"swarm_hash": HASH, "storage_ref": REF}, configure)
+        # #315: old "... and anchor the new hash."
         assert (
             "To link a different reference, change the content, upload it "
-            "again, and anchor the new hash." in text
+            "again, and anchor the new data hash." in text
         )
 
 

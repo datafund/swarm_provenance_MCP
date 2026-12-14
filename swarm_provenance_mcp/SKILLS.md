@@ -43,7 +43,7 @@ These rules prevent broken on-chain records. Violating them creates on-chain rec
 
 ### 1. `record_transform` auto-registers the new hash
 
-`record_transform` registers `new_hash` on-chain automatically as part of the transformation. **Never call `anchor_hash` on a hash that will be used as `new_hash` in `record_transform`** — doing so creates a standalone record instead of a proper transformation link.
+`record_transform` registers `new_hash` on-chain automatically as part of the transformation. **Never call `anchor_hash` on a data hash that will be used as `new_hash` in `record_transform`** — doing so creates a standalone record instead of a proper transformation link.
 
 ### 2. The original must be anchored first
 

@@ -600,7 +600,8 @@ __CHAIN_NETWORK__, creating an immutable on-chain record.
 - verify_hash — check if a data hash is registered on-chain (read-only, no gas)
 - get_provenance — retrieve full provenance record: owner, timestamp, data type,
   status, Swarm reference (storage_ref), transformations, accessors (read-only)
-- record_transform — record data transformation linking original to new hash, creating lineage (costs gas; optionally restricts original)
+- record_transform — record data transformation linking the original data hash to
+  the new one, creating lineage (costs gas; optionally restricts original)
 - get_provenance_chain — follow transformation lineage for a data hash, building a tree
   of how data evolved (read-only)
 - set_storage_ref — attach a Swarm reference to an existing on-chain record (set-once, owner-only, costs gas)
@@ -609,8 +610,8 @@ The health_check tool reports chain status alongside gateway status.
 
 PROVENANCE RULES (critical):
 1. record_transform REGISTERS the new_hash on-chain automatically. NEVER call anchor_hash
-   on a hash that will be the new_hash in record_transform — this creates a duplicate
-   instead of a proper transformation link.
+   on a data hash that will be the new_hash in record_transform — this creates a
+   duplicate instead of a proper transformation link.
 2. The original_hash MUST be anchored before calling record_transform.
 3. Only the data owner (or authorized delegate) can record transformations.
 4. Stamps (BZZ) pay for Swarm storage; chain anchoring costs ETH gas — separate systems.
@@ -2625,7 +2626,7 @@ def create_server() -> Server:
                             "reference>). "
                             + _NOTARY_DATA_HASH
                             + " Costs gas — requires a funded "
-                            "wallet (check with chain_balance). If the hash is "
+                            "wallet (check with chain_balance). If the data hash is "
                             "already registered to the expected owner (owner, or the "
                             "wallet), it returns the existing record without error. "
                             "If another address owns it, the result is an error. With "
@@ -2633,8 +2634,9 @@ def create_server() -> Server:
                             "is a success only when it already links the same "
                             "storage_ref; "
                             "otherwise the result is an error. owner and storage_ref "
-                            "can be combined. Do not use this on hashes that will be "
-                            "the new_hash in record_transform — record_transform "
+                            "can be combined. Do not use this on data hashes that "
+                            "will be the new_hash in record_transform — "
+                            "record_transform "
                             "auto-registers them."
                         ),
                         inputSchema={
@@ -2748,7 +2750,15 @@ def create_server() -> Server:
                     ),
                     Tool(
                         name="record_transform",
-                        description="Record a data transformation on-chain, linking the original data to its transformed version. Creates a verifiable lineage trail. The original hash must already be anchored. The new_hash must NOT be previously anchored — record_transform registers it automatically. Optionally restricts access to the original data after transformation. Costs gas.",
+                        description=(
+                            "Record a data transformation on-chain, linking the "
+                            "original data to its transformed version. Creates a "
+                            "verifiable lineage trail. The original data hash must "
+                            "already be anchored. The new_hash must NOT be previously"
+                            " anchored — record_transform registers it automatically."
+                            " Optionally restricts access to the original data after "
+                            "transformation. Costs gas."
+                        ),
                         inputSchema={
                             "type": "object",
                             "properties": {
@@ -2778,7 +2788,14 @@ def create_server() -> Server:
                     ),
                     Tool(
                         name="record_merge_transform",
-                        description="Record an N-to-1 merge transformation on-chain, linking multiple source data hashes to a single merged result. All source hashes must be already anchored. The new_hash must NOT be previously anchored — record_merge_transform registers it automatically. Costs gas. Requires contract v2 or later.",
+                        description=(
+                            "Record an N-to-1 merge transformation on-chain, linking "
+                            "multiple source data hashes to a single merged result. "
+                            "All source data hashes must be already anchored. The "
+                            "new_hash must NOT be previously anchored — "
+                            "record_merge_transform registers it automatically. Costs"
+                            " gas. Requires contract v2 or later."
+                        ),
                         inputSchema={
                             "type": "object",
                             "properties": {
@@ -3176,7 +3193,7 @@ def create_server() -> Server:
                     f"\n\nNow record a transformation ({transform_desc}):\n"
                     f"9. Call upload_data with the transformed data, save its "
                     f"Swarm reference, and take its data hash as in step 6\n"
-                    f"10. CRITICAL: Do NOT call anchor_hash on the new hash. "
+                    f"10. CRITICAL: Do NOT call anchor_hash on the new data hash. "
                     f"record_transform registers it automatically.\n"
                     f"11. After the user's approval, call record_transform with "
                     f"original_hash (the data hash from step 6), new_hash (the data "
@@ -5518,9 +5535,10 @@ async def handle_anchor_hash(arguments: Dict[str, Any]) -> CallToolResult:
                 msg += f"   Data Type: {quote(e.data_type)}\n\n"
                 msg += (
                     "No transaction was sent. Another address owns this "
-                    "record, so owner-only tools for this hash fail for the "
-                    "expected owner. To anchor a record you own, change the "
-                    "content, upload it again, and anchor the new hash.\n\n"
+                    "record, so owner-only tools for this data hash fail for "
+                    "the expected owner. To anchor a record you own, change "
+                    "the content, upload it again, and anchor the new data "
+                    "hash.\n\n"
                 )
                 msg += QUOTED_NOTE
                 return CallToolResult(
@@ -5558,7 +5576,7 @@ async def handle_anchor_hash(arguments: Dict[str, Any]) -> CallToolResult:
                     "none, the owner can set it with set_storage_ref. Use "
                     "get_provenance to see the record. To link a different "
                     "reference, change the content, upload it again, and "
-                    "anchor the new hash.\n\n"
+                    "anchor the new data hash.\n\n"
                 )
                 msg += QUOTED_NOTE
                 return CallToolResult(
@@ -5576,9 +5594,11 @@ async def handle_anchor_hash(arguments: Dict[str, Any]) -> CallToolResult:
             # Not isError: the hash is already on-chain with the expected
             # owner, so the agent sees the existing record and proceeds.
             # Golden constraint (#167): without owner and storage_ref together,
-            # this output must stay byte-identical to the code before #167
-            # (tests/fixtures/anchor_hash_golden_167.json). Add lines only
-            # under "if owner and storage_ref".
+            # this output is compared with the golden captured before #167
+            # (tests/fixtures/anchor_hash_golden_167.json) after the term
+            # changes of #315 (GOLDEN_TERM_CHANGES_315 in
+            # tests/test_anchor_owner_storage_ref_167.py) are applied to it.
+            # Add lines only under "if owner and storage_ref".
             response_text = "⛓️  Data hash already registered on-chain\n\n"
             response_text += f"   Data Hash: {clean_hash}\n"
             response_text += f"   Owner: {_chain_address(e.owner)}\n"
@@ -6323,7 +6343,10 @@ async def handle_record_merge_transform(arguments: Dict[str, Any]) -> CallToolRe
 
         if isinstance(e, DataNotRegisteredError):
             response_text = "⛓️  Source data hash is not registered on-chain\n\n"
-            response_text += f"   All source hashes must be anchored before recording a merge transformation.\n"
+            response_text += (
+                "   All source data hashes must be anchored before recording a "
+                "merge transformation.\n"
+            )
             response_text += f"   Data Hash: {e.data_hash}"
             response_text += _format_hints(
                 "anchor_hash", ["upload_data", "health_check"]
@@ -6501,7 +6524,7 @@ async def handle_get_provenance_chain(arguments: Dict[str, Any]) -> CallToolResu
                         )
                     else:
                         response_text += (
-                            f"\n   Transform (child hash not recorded): "
+                            "\n   Transform (child data hash not recorded): "
                             f"{quote(t.description)}"
                         )
                 response_text += _more_note(record.transformations, "   ")

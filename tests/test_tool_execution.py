@@ -5771,7 +5771,8 @@ class TestProvenanceChainWorkflowPrompt:
 
         assert "record_transform" in text
         assert "Anonymized PII" in text
-        assert "Do NOT call anchor_hash on the new hash" in text
+        # #315: old "Do NOT call anchor_hash on the new hash"
+        assert "Do NOT call anchor_hash on the new data hash" in text
         assert "get_provenance_chain" in text
 
     async def test_chain_workflow_prompt_has_arguments(self, server):
@@ -7640,9 +7641,10 @@ async def test_anchor_hash_description_describes_owner_check():
         result = await handler(ListToolsRequest(method="tools/list"))
     inner = result.root if hasattr(result, "root") else result
     description = next(t for t in inner.tools if t.name == "anchor_hash").description
+    # #315: old "If the hash is already registered to the expected owner"
     assert (
-        "If the hash is already registered to the expected owner (owner, or the "
-        "wallet), it returns the existing record without error. If another "
-        "address owns it, the result is an error."
+        "If the data hash is already registered to the expected owner (owner, "
+        "or the wallet), it returns the existing record without error. If "
+        "another address owns it, the result is an error."
     ) in description
     assert "If the hash is already registered, returns" not in description

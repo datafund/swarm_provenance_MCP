@@ -121,6 +121,12 @@ class TestAnchorHash:
         assert result.isError
         # Old: "Hash already registered on-chain by a different owner"
         assert "Data hash already registered on-chain by a different owner" in text
+        # Old: "owner-only tools for this hash fail" and "anchor the new hash."
+        assert "owner-only tools for this data hash fail for the expected owner" in (
+            " ".join(text.split())
+        )
+        assert "upload it again, and anchor the new data hash." in text
+        assert "anchor the new hash" not in text
         assert "\nHash already registered" not in "\n" + text
 
     @pytest.mark.parametrize("existing", [None, REF2])
@@ -142,6 +148,8 @@ class TestAnchorHash:
         assert f"   Requested Swarm reference: {REF}\n" in text
         assert f"   Existing Swarm reference: {existing or 'none'}\n" in text
         assert "Only the record owner can set a Swarm reference" in text
+        # Old: "... and anchor the new hash."
+        assert "upload it again, and anchor the new data hash." in text
         assert "storage reference" not in text
         assert "storage ref:" not in text
 
@@ -267,6 +275,8 @@ class TestLineageNotRegistered:
         )
         # Old: "⛓️  Source hash is not registered on-chain", "   Hash: <h>"
         assert text.startswith("⛓️  Source data hash is not registered on-chain\n\n")
+        # Old: "All source hashes must be anchored before recording a merge ..."
+        assert "   All source data hashes must be anchored before recording a " in text
         assert f"\n   Data Hash: {A}" in text
         assert "\n   Hash:" not in text
 
@@ -365,6 +375,12 @@ class TestInstructionsAndValidation:
         assert "status, Swarm reference (storage_ref), transformations" in flat
         assert "CHAIN WORKFLOW — store and link the Swarm reference:" in text
         assert not re.search(r"storage ref(erence)?\b", MCP_INSTRUCTIONS, re.I)
+        # Old: "NEVER call anchor_hash\n   on a hash that will be the new_hash",
+        # "linking original to new hash", "lineage for a hash"
+        words = " ".join(text.split())
+        assert "on a data hash that will be the new_hash" in words
+        assert "linking the original data hash to the new one" in words
+        assert "lineage for a data hash" in words
 
     def test_empty_value_message(self):
         from swarm_provenance_mcp.server import validate_and_clean_reference_hash
@@ -390,7 +406,13 @@ OLD_HEADLINES = re.compile(
     r"|Owner mismatch: the hash is registered"
     # Round 1 of #345: ambiguous "hash" in instructions and descriptions.
     r"|If the hash is registered|lineage for a hash\b"
-    r"|(?<!data )hash for its full record",
+    r"|(?<!data )hash for its full record"
+    # Round 2 of #345: bare "hash" for the record key in refusals,
+    # descriptions, instructions and prompts.
+    r"|tools for this hash\b|anchor the new hash\b|If the hash is\b"
+    r"|(?<!data )hashes that will be|on a hash that will be|on the new hash\b"
+    r"|original hash must|source hashes must|child hash not recorded"
+    r"|original to new hash",
     re.M,
 )
 OLD_DOC_TERMS = re.compile(

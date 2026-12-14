@@ -216,6 +216,57 @@ def _wallet_key_is_invalid(key: Optional[str]) -> bool:
     return False
 
 
+def _is_wallet_build_error(error: Any) -> bool:
+    """Whether a failed wallet ChainClient build came from loading the
+    wallet: a ChainConfigurationError (not a chain id mismatch) whose text
+    names the wallet or the private key. Any other error is an RPC or chain
+    error (#338)."""
+    try:
+        from .chain.exceptions import ChainConfigurationError, ChainIdMismatchError
+    except ImportError:
+        return False
+    if not isinstance(error, ChainConfigurationError) or isinstance(
+        error, ChainIdMismatchError
+    ):
+        return False
+    try:
+        text = str(error).lower()
+    except Exception:
+        return False
+    return "private key" in text or "wallet" in text
+
+
+def _log_client_build_failure(error: BaseException) -> None:
+    """Start-up log line for a failed wallet ChainClient build in full mode.
+
+    With a key set, writes are unavailable, as health_check says. A wallet
+    error is logged without its text, which can quote the key. Without a
+    key the lines are as before #338.
+    """
+    if settings.provenance_wallet_key:
+        if _is_wallet_build_error(error):
+            logger.error(
+                "Chain writes unavailable: the wallet could not be loaded from "
+                "PROVENANCE_WALLET_KEY at start-up (%s)",
+                type(error).__name__,
+            )
+        else:
+            logger.warning(
+                "Chain writes unavailable: the write client could not be "
+                "created at start-up: %s",
+                _rpc_log_text(error),
+            )
+        return
+    err_msg = str(error).lower()
+    if "wallet" in err_msg or "private key" in err_msg:
+        logger.info(
+            "Chain: enabled (%s) — read-only mode (no wallet configured)",
+            settings.chain_name,
+        )
+    else:
+        logger.warning("Chain client init failed: %s", _rpc_log_text(error))
+
+
 def _parse_rpc_fallbacks():
     """Parse CHAIN_RPC_URLS into a list of fallback URLs, or None."""
     if settings.chain_rpc_urls:
@@ -437,14 +488,7 @@ elif _chain_mode() == "full":
         # read-only tools (verify_hash, get_provenance, etc.) work
         # without a wallet via _chain_reader().
         _chain_client_build_error = e
-        err_msg = str(e).lower()
-        if "wallet" in err_msg or "private key" in err_msg:
-            logger.info(
-                "Chain: enabled (%s) — read-only mode (no wallet configured)",
-                settings.chain_name,
-            )
-        else:
-            logger.warning("Chain client init failed: %s", _rpc_log_text(e))
+        _log_client_build_failure(e)
 
 
 def _load_skills_content() -> str:
@@ -1054,6 +1098,18 @@ WRITE_CLIENT_BUILD_FAILED_TEXT = (
 WRITE_CLIENT_BUILD_FAILED_RECOMMENDATION = (
     "Chain writes unavailable: the write client could not be created at "
     "start-up. Check the chain settings, then restart the server"
+)
+# The same state when loading the wallet from the key failed.
+WRITE_CLIENT_WALLET_FAILED_TEXT = (
+    "PROVENANCE_WALLET_KEY is set, but the wallet could not be loaded from "
+    "it at start-up, so chain writes are unavailable. Read-only chain tools "
+    "still work. Check PROVENANCE_WALLET_KEY, or remove it for read-only "
+    "mode, then restart the server."
+)
+WRITE_CLIENT_WALLET_FAILED_RECOMMENDATION = (
+    "Chain writes unavailable: the wallet could not be loaded from "
+    "PROVENANCE_WALLET_KEY at start-up. Check the key, or remove it for "
+    "read-only mode, then restart the server"
 )
 
 
@@ -2774,7 +2830,22 @@ def create_server() -> Server:
                     ),
                     Tool(
                         name="verify_hash",
-                        description="Check whether a data hash (the SHA-256 of the data) is registered on the blockchain. Returns verified status with basic provenance info (owner, timestamp, data type) if found. Pass expected_owner to fail when the record belongs to another address. A record that an older workflow or the Swarm Provenance CLI anchored with a Swarm reference as its key can be checked by passing that Swarm reference. Read-only — no gas or wallet key required.",
+                        description=(
+                            "Check whether a data hash (the SHA-256 of the data) is "
+                            "registered on the blockchain. Returns verified status "
+                            "with basic provenance info (owner, timestamp, data type,"
+                            " the on-chain record status and a Swarm reference line: "
+                            "the reference, none recorded, or not supported by this "
+                            "contract version) if found. The status is the contract's"
+                            " record status, not a check that the data can be "
+                            "downloaded: only download_data checks that, and it is "
+                            "offered only when a Swarm reference is recorded. Pass "
+                            "expected_owner to fail when the record belongs to "
+                            "another address. A record that an older workflow or the "
+                            "Swarm Provenance CLI anchored with a Swarm reference as "
+                            "its key can be checked by passing that Swarm reference. "
+                            "Read-only — no gas or wallet key required."
+                        ),
                         inputSchema={
                             "type": "object",
                             "properties": {
@@ -2799,7 +2870,21 @@ def create_server() -> Server:
                     ),
                     Tool(
                         name="get_provenance",
-                        description="Retrieve the full on-chain provenance record for a data hash (the SHA-256 of the data). Returns owner, registration timestamp, data type, status, transformations, and accessors. A record that an older workflow or the Swarm Provenance CLI anchored with a Swarm reference as its key can be checked by passing that Swarm reference. Read-only — no gas or wallet key required.",
+                        description=(
+                            "Retrieve the full on-chain provenance record for a data "
+                            "hash (the SHA-256 of the data). Returns owner, "
+                            "registration timestamp, data type, the on-chain record "
+                            "status, a Swarm reference line (the reference, none "
+                            "recorded, or not supported by this contract version), "
+                            "transformations, and accessors. The status is the "
+                            "contract's record status, not a check that the data can "
+                            "be downloaded: only download_data checks that, and it is"
+                            " offered only when a Swarm reference is recorded. A "
+                            "record that an older workflow or the Swarm Provenance "
+                            "CLI anchored with a Swarm reference as its key can be "
+                            "checked by passing that Swarm reference. Read-only — no "
+                            "gas or wallet key required."
+                        ),
                         inputSchema={
                             "type": "object",
                             "properties": {
@@ -4873,14 +4958,22 @@ async def handle_health_check(arguments: Dict[str, Any]) -> CallToolResult:
             elif CHAIN_AVAILABLE and settings.provenance_wallet_key:
                 # A valid key is set, but the wallet ChainClient build failed
                 # at start-up and nothing retries it (#338).
+                # The advice depends on the cause: loading the wallet, or
+                # the RPC and chain settings.
+                if _is_wallet_build_error(_chain_client_build_error):
+                    advice = WRITE_CLIENT_WALLET_FAILED_TEXT
+                    recommendation = WRITE_CLIENT_WALLET_FAILED_RECOMMENDATION
+                else:
+                    advice = WRITE_CLIENT_BUILD_FAILED_TEXT
+                    recommendation = WRITE_CLIENT_BUILD_FAILED_RECOMMENDATION
                 chain_text += (
                     f"\n\n⛓️  Chain: {settings.chain_name} (writes unavailable)"
-                    f"\n   {WRITE_CLIENT_BUILD_FAILED_TEXT}"
+                    f"\n   {advice}"
                 )
                 build_error = _client_build_error_text()
                 if build_error:
                     chain_text += f"\n   Error: {build_error}"
-                recommendations.append(WRITE_CLIENT_BUILD_FAILED_RECOMMENDATION)
+                recommendations.append(recommendation)
                 try:
                     reader = await asyncio.to_thread(_chain_reader)
                 except Exception as chain_err:

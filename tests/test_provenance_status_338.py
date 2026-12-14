@@ -420,13 +420,44 @@ def _listed():
 
 class TestWriteToolDescriptions:
     def test_with_wallet_client_unchanged(self, mode):
+        """Full mode with a wallet client lists every tool exactly as the base
+        did. The golden is the list_tools output (description and
+        inputSchema) captured from origin/development at 30bd8f6 with
+        CHAIN_ENABLED=true, a valid key and a wallet client. Only the
+        descriptions of verify_hash and get_provenance change on purpose."""
+        import json
+        from pathlib import Path
+
+        fixture = Path(__file__).parent / "fixtures"
+        golden = json.loads(
+            (fixture / "list_tools_full_wallet_base_338.json").read_text(
+                encoding="utf-8"
+            )
+        )
         mode("full", key=VALID_KEY, client=True)
-        with_client = _listed()
-        for tool in WRITE_TOOLS:
-            desc = with_client[tool].description
-            assert "PROVENANCE_WALLET_KEY is not set" not in desc
-            assert "not a valid private key" not in desc
-            assert "unavailable on this server" not in desc
+        listed = _listed()
+        assert sorted(listed) == sorted(golden)
+        prefixes = (
+            srv.WALLET_KEY_UNSET_TEXT,
+            srv.WALLET_KEY_INVALID_TOOL_TEXT,
+            srv.WRITES_UNAVAILABLE_TEXT,
+        )
+        for name, tool in listed.items():
+            assert tool.inputSchema == golden[name]["inputSchema"], name
+            assert not tool.description.startswith(prefixes), name
+            if name in ("verify_hash", "get_provenance"):
+                assert tool.description != golden[name]["description"]
+            else:
+                assert tool.description == golden[name]["description"], name
+
+    @pytest.mark.parametrize("name", ["verify_hash", "get_provenance"])
+    def test_record_tool_descriptions(self, mode, name):
+        mode("read")
+        desc = _listed()[name].description
+        # Before #338: no word on the record status or the Swarm reference.
+        assert "on-chain record status" in desc
+        assert "Swarm reference" in desc
+        assert "download_data" in desc
 
     def test_no_key(self, mode):
         mode("full")
@@ -476,7 +507,7 @@ class TestWriteToolDescriptions:
             srv.WALLET_KEY_INVALID_TOOL_TEXT,
             srv.WRITES_UNAVAILABLE_TEXT,
         ):
-            assert "—" not in text
+            assert "\u2014" not in text
 
 
 # --- Agent-facing docs ---
@@ -586,9 +617,99 @@ class TestHealthCheckWriteClientState:
         assert VALID_KEY[2:] not in text
         assert _line(text, "Error:") == "   Error: ValueError"
 
+    def test_wallet_load_error_gives_key_advice(self, health):
+        from swarm_provenance_mcp.chain.exceptions import ChainConfigurationError
+
+        error = ChainConfigurationError("Invalid private key: out of range")
+        text = health(build_error=error, name="full", key=VALID_KEY)
+        assert "(writes unavailable)\n" in text
+        assert srv.WRITE_CLIENT_WALLET_FAILED_TEXT in text
+        assert srv.WRITE_CLIENT_BUILD_FAILED_TEXT not in text
+        assert "  - " + srv.WRITE_CLIENT_WALLET_FAILED_RECOMMENDATION in text
+        assert "CHAIN_RPC_URL" not in text
+        assert _line(text, "Error:") == "   Error: Invalid private key: out of range"
+
+    def test_rpc_error_gives_rpc_advice(self, health):
+        from swarm_provenance_mcp.chain.exceptions import ChainConnectionError
+
+        error = ChainConnectionError("no RPC endpoint answered")
+        text = health(build_error=error, name="full", key=VALID_KEY)
+        assert srv.WRITE_CLIENT_BUILD_FAILED_TEXT in text
+        assert srv.WRITE_CLIENT_WALLET_FAILED_TEXT not in text
+        assert "  - " + srv.WRITE_CLIENT_BUILD_FAILED_RECOMMENDATION in text
+        assert _line(text, "Error:") == "   Error: no RPC endpoint answered"
+
+    def test_wallet_cause_classification(self):
+        from swarm_provenance_mcp.chain.exceptions import (
+            ChainConfigurationError,
+            ChainConnectionError,
+        )
+
+        assert srv._is_wallet_build_error(
+            ChainConfigurationError("Invalid private key: x")
+        )
+        assert srv._is_wallet_build_error(
+            ChainConfigurationError("Wallet could not be loaded")
+        )
+        # The same words in another exception type are not a wallet error.
+        assert not srv._is_wallet_build_error(
+            ChainConnectionError("private key endpoint down")
+        )
+        assert not srv._is_wallet_build_error(
+            ChainConfigurationError("Unknown chain: foo")
+        )
+        assert not srv._is_wallet_build_error(None)
+
     def test_new_texts_have_no_em_dash(self):
         for text in (
             srv.WRITE_CLIENT_BUILD_FAILED_TEXT,
             srv.WRITE_CLIENT_BUILD_FAILED_RECOMMENDATION,
+            srv.WRITE_CLIENT_WALLET_FAILED_TEXT,
+            srv.WRITE_CLIENT_WALLET_FAILED_RECOMMENDATION,
         ):
-            assert "—" not in text
+            assert chr(0x2014) not in text
+
+
+class TestStartupBuildFailureLog:
+    """The start-up log after a failed wallet ChainClient build agrees with
+    health_check: with a key set, writes are unavailable, never "read-only
+    mode (no wallet configured)"."""
+
+    def _log(self, caplog, monkeypatch, key, error):
+        import logging
+
+        monkeypatch.setattr(srv.settings, "provenance_wallet_key", key)
+        monkeypatch.setattr(srv.settings, "chain_name", "base-sepolia")
+        with caplog.at_level(logging.INFO, logger=srv.logger.name):
+            srv._log_client_build_failure(error)
+        return "\n".join(r.getMessage() for r in caplog.records)
+
+    def test_key_set_wallet_error(self, caplog, monkeypatch):
+        from swarm_provenance_mcp.chain.exceptions import ChainConfigurationError
+
+        error = ChainConfigurationError(f"Invalid private key: {VALID_KEY[2:]}")
+        text = self._log(caplog, monkeypatch, VALID_KEY, error)
+        # Before: "Chain: enabled (base-sepolia) ... read-only mode (no wallet
+        # configured)".
+        assert "read-only mode (no wallet configured)" not in text
+        assert "writes unavailable" in text
+        assert "PROVENANCE_WALLET_KEY" in text
+        assert VALID_KEY[2:] not in text
+
+    def test_key_set_rpc_error(self, caplog, monkeypatch):
+        error = ConnectionError(f"could not reach {SECRET_RPC}")
+        monkeypatch.setattr(srv.settings, "chain_rpc_url", SECRET_RPC)
+        text = self._log(caplog, monkeypatch, VALID_KEY, error)
+        assert "writes unavailable" in text
+        assert "rpc.example.org" in text
+        assert "SECRETAPIKEY123" not in text
+
+    def test_no_key_wallet_message_unchanged(self, caplog, monkeypatch):
+        from swarm_provenance_mcp.chain.exceptions import ChainConfigurationError
+
+        text = self._log(
+            caplog, monkeypatch, None, ChainConfigurationError("No private key")
+        )
+        assert text == (
+            "Chain: enabled (base-sepolia) — read-only mode (no wallet configured)"
+        )

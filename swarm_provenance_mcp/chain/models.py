@@ -24,7 +24,7 @@ class ChainTransformation(BaseModel):
 
     description: str = Field(description="Description of the transformation")
     new_data_hash: Optional[str] = Field(
-        default=None, description="Hash of the transformed data (if available)"
+        default=None, description="Data hash of the transformed data (if available)"
     )
 
 
@@ -49,8 +49,9 @@ class ChainProvenanceRecord(BaseModel):
     parents: Optional[List[str]] = Field(
         default=None,
         description=(
-            "Hashes this data was derived from, as found by get_provenance_chain. "
-            "None when they were not read or the read failed."
+            "Data hashes this data was derived from, as found by "
+            "get_provenance_chain. None when they were not read or the read "
+            "failed."
         ),
     )
     expanded: bool = Field(

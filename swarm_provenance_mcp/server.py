@@ -721,13 +721,14 @@ def _owner_matches(record_owner: Any, expected: Any) -> bool:
 
 
 # Not-found answers of verify_hash, get_provenance and get_provenance_chain
-# (#315): records anchored with the Swarm Provenance CLI or an older workflow
-# may use the Swarm reference as the record key.
+# (#315): records anchored with Swarm Provenance CLI 0.14.0 or earlier (its
+# help called the key a "Swarm reference hash"), or an older workflow, may use
+# the Swarm reference as the record key.
 NOT_FOUND_KEY_HINT = (
-    "\n\n   A record anchored with the Swarm Provenance CLI or an older "
-    "workflow may be keyed by its Swarm reference: pass that reference as "
-    "data_hash.\n   lookup_by_storage_ref finds a record whose storage_ref "
-    "holds the value you pass."
+    "\n\n   A record anchored with Swarm Provenance CLI 0.14.0 or earlier, or "
+    "an older workflow, may be keyed by its Swarm reference: pass that "
+    "reference as data_hash.\n   lookup_by_storage_ref finds a record whose "
+    "storage_ref holds the value you pass."
 )
 
 
@@ -6215,7 +6216,8 @@ async def handle_record_merge_transform(arguments: Dict[str, Any]) -> CallToolRe
     """Handle record_merge_transform requests — record N-to-1 merge on-chain.
 
     Write operation: requires PROVENANCE_WALLET_KEY and gas. Links multiple
-    source hashes to a single merged result with a transformation description.
+    source data hashes to a single merged result with a transformation
+    description.
     """
     if not CHAIN_AVAILABLE:
         return CallToolResult(

@@ -37,13 +37,16 @@ from tests.test_chain_record_values_252 import (
 
 PKG = Path(__file__).resolve().parents[1] / "swarm_provenance_mcp"
 
+# Round 4 of #345: was "A record anchored with the Swarm Provenance CLI or an
+# older workflow may be keyed ..."; CLI#327 (development) calls the key the
+# data hash, so the hint names CLI 0.14.0 or earlier.
 HINT = (
-    "\n\n   A record anchored with the Swarm Provenance CLI or an older "
-    "workflow may be keyed by its Swarm reference: pass that reference as "
-    "data_hash.\n   lookup_by_storage_ref finds a record whose storage_ref "
-    "holds the value you pass."
+    "\n\n   A record anchored with Swarm Provenance CLI 0.14.0 or earlier, or "
+    "an older workflow, may be keyed by its Swarm reference: pass that "
+    "reference as data_hash.\n   lookup_by_storage_ref finds a record whose "
+    "storage_ref holds the value you pass."
 )
-HINT_START = "A record anchored with the Swarm Provenance CLI"
+HINT_START = "A record anchored with Swarm Provenance CLI"
 
 
 def _patched(client):
@@ -429,6 +432,25 @@ CHAIN_MODULES = [
     "chain/exceptions.py",
     "gateway_client.py",
 ]
+# Names of record-key parameters and fields.
+KEY_NAMES = {
+    "data_hash",
+    "swarm_hash",
+    "data_hashes",
+    "swarm_hashes",
+    "original_hash",
+    "new_hash",
+    "source_hashes",
+    "new_data_hash",
+    "parents",
+}
+# One Args entry for a record key: the "name:" line and its deeper-indented
+# continuation lines.
+KEY_ARG_ENTRY = re.compile(
+    r"^(?P<ind>[ \t]*)(?:" + "|".join(sorted(KEY_NAMES)) + r")\s*:.*"
+    r"(?:\n(?P=ind)[ \t]+\S.*)*",
+    re.M,
+)
 # client.py matches the contract's revert text with this exact string; it is
 # not prose about the Swarm reference.
 EXEMPT_REVERT_MATCH = "storage ref"
@@ -504,6 +526,44 @@ class TestStaticScan:
         ]
         assert bad == []
 
+    @pytest.mark.parametrize("name", CHAIN_MODULES)
+    def test_record_key_is_never_called_a_swarm_reference(self, name):
+        """Round 4 of #345: an Args entry or Field description of a record
+        key (data_hash, swarm_hash, their lists, original_hash, new_hash,
+        source_hashes, new_data_hash, parents) must not say "Swarm
+        reference"."""
+        bad = []
+        for line, doc in _docs_and_descriptions(PKG / name):
+            for m in KEY_ARG_ENTRY.finditer(doc):
+                if "swarm reference" in m.group(0).lower():
+                    bad.append((line, m.group(0)))
+        tree = ast.parse((PKG / name).read_text("utf-8"))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.AnnAssign)
+                and isinstance(node.target, ast.Name)
+                and node.target.id in KEY_NAMES
+                and isinstance(node.value, ast.Call)
+            ):
+                for kw in node.value.keywords:
+                    if kw.arg != "description":
+                        continue
+                    text = "".join(
+                        c.value
+                        for c in ast.walk(kw.value)
+                        if isinstance(c, ast.Constant) and isinstance(c.value, str)
+                    )
+                    if "swarm reference" in text.lower():
+                        bad.append((node.lineno, text))
+        assert bad == []
+
+    def test_key_arg_scan_catches_the_old_docstring(self):
+        old = "    data_hash: 64-char hex hash of the data (Swarm reference).\n"
+        assert any(
+            "swarm reference" in m.group(0).lower()
+            for m in KEY_ARG_ENTRY.finditer(old)
+        )
+
     def test_revert_match_is_still_there(self):
         # The exemption above must not hide a removed revert match.
         parts = [t for _, t in _string_parts(PKG / "chain/client.py")]
@@ -543,7 +603,8 @@ class TestAgentDocs:
 
     def test_cli_chain_anchor_guidance(self):
         """True for CLI 0.14.0 and the CLI's development branch: both take
-        any 64-hex key, and both call it a "Swarm reference hash" in help."""
+        any 64-hex key. The 0.14.0 help calls it a "Swarm reference hash";
+        the development help (CLI#327) calls it the data hash."""
         text = (PKG / "SKILLS.md").read_text("utf-8")
         assert "takes a Swarm reference as its key" not in text
         assert "`chain anchor` accepts any 64-hex value as its key" in text
@@ -551,6 +612,10 @@ class TestAgentDocs:
             "pass it the data hash, and pass the Swarm reference as "
             "`--storage-ref`"
         ) in text
+        assert 'The help of CLI 0.14.0 and earlier calls the key a "Swarm' in text
+        assert "development branch, for the next release, calls the key the data" in (
+            " ".join(text.split())
+        )
 
     @pytest.mark.parametrize(
         "path",
@@ -560,6 +625,9 @@ class TestAgentDocs:
     def test_not_found_advice(self, path):
         text = path.read_text("utf-8")
         assert "may be keyed by its Swarm reference" in text
+        expected = "anchored with Swarm Provenance CLI 0.14.0 or earlier, or an older"
+        assert expected in text
+        assert "anchored with the Swarm Provenance CLI or an older" not in text
         assert "Swarm reference as `data_hash`" in text
 
 

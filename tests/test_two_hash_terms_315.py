@@ -130,8 +130,7 @@ class TestLookupByStorageRefOutput:
         )
         assert not result.isError, text
         assert text.startswith(
-            "⛓️  Not found — no provenance record linked to this Swarm "
-            "reference\n\n"
+            "⛓️  Not found — no provenance record linked to this Swarm " "reference\n\n"
         ), text
         _no_storage_ref_prose(text)
 
@@ -163,8 +162,7 @@ class TestSetStorageRefOutput:
         )
         assert text.startswith("⛓️  Swarm reference already set\n\n"), text
         assert (
-            "\n\n   A linked Swarm reference is set-once and cannot be changed."
-            in text
+            "\n\n   A linked Swarm reference is set-once and cannot be changed." in text
         )
         _no_storage_ref_prose(text)
 
@@ -245,9 +243,7 @@ class TestNoOldTermsInSource:
         offenders = []
         for text in _string_literals(PKG / "server.py"):
             plain = text.replace("Storage Ref:", "")
-            if "storage reference" in plain.lower() or STORAGE_REF_PROSE.search(
-                plain
-            ):
+            if "storage reference" in plain.lower() or STORAGE_REF_PROSE.search(plain):
                 offenders.append(text)
         assert offenders == []
 

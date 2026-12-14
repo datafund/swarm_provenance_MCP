@@ -15,7 +15,7 @@ Data provenance tracks the **origin, ownership, and transformation history** of 
 | **Swarm Storage** | Content-addressed decentralized storage | Swarm network |
 | **On-Chain Anchoring** | Ownership + timestamp record that these tools cannot edit (the default chain is a testnet; see the Status section of the agent skill) | Base Sepolia (DataProvenance contract) |
 | **Transformation Lineage** | Links between original and derived data | On-chain state (contract v2 to v4; reads work on v3 and v4, see the note below) |
-| **Storage References** | Bidirectional data hash ↔ Swarm reference linking | On-chain state: read on contract v3 and v4; `set_storage_ref` needs contract v4 |
+| **Swarm Reference Links** | Bidirectional data hash ↔ Swarm reference linking | On-chain state: read on contract v3 and v4; `set_storage_ref` needs contract v4 |
 
 **Why it matters:** Anyone can verify who stored data, when, and how it was transformed — without trusting a central authority.
 
@@ -68,9 +68,9 @@ One original hash can have **multiple transformations** (branching). Each transf
 
 When `restrict_original=true` is passed to `record_transform`, the original data status changes to RESTRICTED. This server has no tool to undo it; the owner wallet (or a contract operator) can change the status back with a direct contract call (`setDataStatus`, or `operatorSetDataStatus` for an operator). Treat it as permanent unless the user plans that call. While the original is RESTRICTED, a further `record_transform` or `record_merge_transform` that uses it reverts ("Data is not active" or "Source data is not active") until the owner sets it back to ACTIVE. Only restrict when you are certain the original should no longer be directly accessed.
 
-### 7. Storage references are set-once
+### 7. A linked Swarm reference is set-once
 
-When a Swarm reference is attached to a data hash as its storage reference (via `anchor_hash` with `storage_ref` or `set_storage_ref`), it **cannot be changed or removed**. This creates an immutable bidirectional link between the data hash and its Swarm reference. Verify the reference is correct before setting it.
+When a Swarm reference is linked to a data hash (stored in the contract's storageRef field, via `anchor_hash` with `storage_ref` or `set_storage_ref`), it **cannot be changed or removed**. This creates an immutable bidirectional link between the data hash and its Swarm reference. Verify the reference is correct before setting it.
 
 ### 8. Get the user's approval before anything is spent
 
@@ -103,7 +103,7 @@ The tools use two different 64-character hex values. Do not mix them up.
 
 Worked example: `upload_data` returns a Swarm reference. For an unsigned upload, the data hash is the SHA-256 of the bytes you uploaded (the UTF-8 bytes of `data`). `upload_data` does not return it: compute it, or call `download_data` on the Swarm reference and use its `SHA-256 of the original bytes` line, which is the SHA-256 of the stored bytes; for an unsigned upload those are the bytes you uploaded. Then call `anchor_hash(data_hash=<data hash>, storage_ref=<Swarm reference>)`. The SDK and the dataprovenance app anchor the same way: the SHA-256 of the user's original data, never of a wrapper or a signed document.
 
-A notary-signed upload is different. The gateway stores a signed document (your document plus a `signatures` entry), so the `download_data` line is the hash of that stored document, not the data hash. The data hash of a notary-signed upload is the SHA-256 of the `data` field as canonical JSON: Python `json.dumps(data, sort_keys=True, separators=(',', ':'))`, encoded as UTF-8. This is the value the notary signs (its signature entry records it as `data_hash`) and the value the SDK records as `content_hash` for raw documents. This server does not compute it or check the signature entry: compute it yourself, or use the SDK or CLI. The same holds for a document uploaded by the SDK or CLI: its data hash is the document's `content_hash`, not the `download_data` line. A record that an older workflow or the Swarm Provenance CLI's `chain anchor` anchored with a Swarm reference as its key can be checked by passing that Swarm reference to `verify_hash`, `get_provenance` or `get_provenance_chain`.
+A notary-signed upload is different. The gateway stores a signed document (your document plus a `signatures` entry), so the `download_data` line is the hash of that stored document, not the data hash. The data hash of a notary-signed upload is the SHA-256 of the `data` field as canonical JSON: Python `json.dumps(data, sort_keys=True, separators=(',', ':'))`, encoded as UTF-8. This is the value the notary signs (its signature entry records it as `data_hash`) and the value the SDK records as `content_hash` for raw documents. This server does not compute it or check the signature entry: compute it yourself, or use the SDK or CLI. The same holds for a document uploaded by the SDK or CLI: its data hash is the document's `content_hash`, not the `download_data` line. A record whose key is a Swarm reference can be checked by passing that Swarm reference to `verify_hash`, `get_provenance` or `get_provenance_chain`. Older workflows anchored such records, and so does the Swarm Provenance CLI's `chain anchor` when it is used as the help of CLI 0.14.0 describes it: that help calls the key a "Swarm reference hash".
 
 ### A: Store and Anchor (Basic Provenance)
 
@@ -176,11 +176,11 @@ Combine multiple datasets into one with verifiable provenance linking all source
 
 **Note:** All source hashes must be anchored, owned by the wallet and `ACTIVE` before calling `record_merge_transform`. Do not anchor the merged hash first: the contract refuses a new hash that is already registered. The merge supports 2–50 sources. The merged hash is auto-registered with the specified `new_data_type`.
 
-### E: Store and Anchor with Storage Reference
+### E: Store and Anchor with a Swarm Reference
 
 Register data on Swarm and link both the data hash and the Swarm reference on-chain for bidirectional lookup. This is Workflow A with the reverse lookup checked.
 
-The two values are different hashes (see [Two hashes](#two-hashes)). `data_hash` is the data hash you anchor: the SHA-256 of the data. The SDK anchors such a data hash; the CLI's `chain anchor` takes a Swarm reference as its key and accepts `--storage-ref` for a linked reference. `upload_data` does not return the data hash. `storage_ref` is the Swarm reference that `upload_data` returns. It must differ from `data_hash`: `anchor_hash` refuses a `storage_ref` equal to `data_hash`, and so does the contract.
+The two values are different hashes (see [Two hashes](#two-hashes)). `data_hash` is the data hash you anchor: the SHA-256 of the data. The SDK anchors such a data hash. The Swarm Provenance CLI's `chain anchor` accepts any 64-hex value as its key: pass it the data hash, and pass the Swarm reference as `--storage-ref`. The help of CLI 0.14.0 calls that key a "Swarm reference hash"; a record anchored that way has a Swarm reference as its key, and passing that Swarm reference to `verify_hash`, `get_provenance` or `get_provenance_chain` reads it. `upload_data` does not return the data hash. `storage_ref` is the Swarm reference that `upload_data` returns. It must differ from `data_hash`: `anchor_hash` refuses a `storage_ref` equal to `data_hash`, and so does the contract.
 
 ```
 1. health_check              → verify gateway + chain connectivity
@@ -196,7 +196,7 @@ The two values are different hashes (see [Two hashes](#two-hashes)). `data_hash`
 8. lookup_by_storage_ref      → verify reverse lookup works
 ```
 
-### F: Link Storage Reference After Transformation
+### F: Link the Swarm Reference After Transformation
 
 After recording a transformation, link the transformed data's Swarm reference to its record. `new_hash` is the data hash (SHA-256) of the transformed data, so it differs from its Swarm reference.
 
@@ -325,7 +325,7 @@ If the output starts with `INCOMPLETE`, the lineage is partial. Do not treat it 
 | "data not registered" | `original_hash` not anchored | Call `anchor_hash` on the original first, then retry `record_transform` |
 | "too few sources" on `record_merge_transform` | Fewer than 2 source hashes provided | Provide at least 2 source hashes |
 | "too many sources" on `record_merge_transform` | More than 50 source hashes provided | Split into multiple merge operations |
-| "storage reference already set" on `set_storage_ref` | Storage ref already linked to this hash | Storage refs are set-once — use `get_provenance` to see the existing ref |
+| "Swarm reference already set" on `set_storage_ref` | A Swarm reference is already linked to this data hash | A linked Swarm reference is set-once — use `get_provenance` to see it |
 | "not owner" / "unauthorized" | Wrong wallet for this data | Only the wallet that owns the record can transform it |
 | Size exceeded (4KB) | Upload payload too large | Split or compress data before upload |
 | Gateway unreachable | Network or gateway issue | Run `health_check`, check `SWARM_GATEWAY_URL` config |
@@ -347,7 +347,7 @@ If the output starts with `INCOMPLETE`, the lineage is partial. Do not treat it 
 | **Swarm reference** | The Swarm content address that `upload_data` returns, 64 hex characters (128 when encrypted). Taken by `download_data`, `storage_ref` and `lookup_by_storage_ref` |
 | **Stamp** | Prepaid storage ticket (BZZ) — configured by duration (hours) and size (small/medium/large) |
 | **Anchor** | Registering a data hash on the blockchain via `anchor_hash` |
-| **Storage reference** | The Swarm reference linked to an on-chain data hash (`storage_ref`), 64 hex characters. Set via `anchor_hash` (with `storage_ref`) or `set_storage_ref`. Set-once, immutable. Enables `lookup_by_storage_ref` reverse lookup |
+| **Linked Swarm reference** | The Swarm reference linked to an on-chain data hash, stored in the contract's storageRef field (`storage_ref`), 64 hex characters. Set via `anchor_hash` (with `storage_ref`) or `set_storage_ref`. Set-once, immutable. Enables `lookup_by_storage_ref` reverse lookup |
 | **Transformation** | On-chain link between an original hash and a derived hash, recorded via `record_transform` |
 | **Merge transformation** | On-chain N-to-1 link combining multiple source hashes into one, recorded via `record_merge_transform` |
 | **Lineage / Provenance chain** | The full tree of transformations reachable from any hash (walks both directions), retrieved via `get_provenance_chain` |

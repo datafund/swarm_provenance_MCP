@@ -29,7 +29,7 @@ classifiers = [
 # web3 / eth-account release can change transaction signing. Raise a bound
 # only together with a passing test run against the new version.
 dependencies = [
-    "mcp>=1.26,<2",
+    "mcp>=1.26,<3",
     "requests>=2.31.0,<3",
     "pydantic>=2.0.0,<3",
     "pydantic-settings>=2.0,<3",

@@ -97,12 +97,12 @@ class DataAlreadyRegisteredError(ChainError):
         self.owner = owner
         self.timestamp = timestamp
         self.data_type = data_type
-        # The record's storage ref (None when it has none or it is unknown)
+        # The record's Swarm reference (None when it has none or it is unknown)
         self.storage_ref = storage_ref
 
 
 class StorageRefAlreadySetError(ChainError):
-    """Storage reference is already set for this data hash (set-once)."""
+    """A Swarm reference is already set for this data hash (set-once)."""
 
     def __init__(
         self,

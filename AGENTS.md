@@ -2,7 +2,7 @@
 
 ## Using this package
 
-`swarm-provenance-mcp` is an MCP server that stores small data on Swarm through a `swarm_connect` gateway, downloads it by reference, and registers hashes on the DataProvenance contract (Base Sepolia by default). It is alpha software. To install, configure and connect it, and for the spending rules, follow the skill in [`skills/swarm-provenance-mcp/SKILL.md`](skills/swarm-provenance-mcp/SKILL.md). For the tool workflows, read the MCP resource `provenance://skills` ([`swarm_provenance_mcp/SKILLS.md`](swarm_provenance_mcp/SKILLS.md)).
+`swarm-provenance-mcp` is an MCP server that stores small data on Swarm through a `swarm_connect` gateway, downloads it by reference, and registers data hashes on the DataProvenance contract (Base Sepolia by default). It is alpha software. To install, configure and connect it, and for the spending rules, follow the skill in [`skills/swarm-provenance-mcp/SKILL.md`](skills/swarm-provenance-mcp/SKILL.md). For the tool workflows, read the MCP resource `provenance://skills` ([`swarm_provenance_mcp/SKILLS.md`](swarm_provenance_mcp/SKILLS.md)).
 
 Production x402 payments are real USDC on Base mainnet. This server cannot pay x402; it uses the gateway's free tier.
 

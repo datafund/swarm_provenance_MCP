@@ -147,7 +147,8 @@ GP_TAIL = f"\n\n{NOTE}\n\n_next: download_data\n_related: verify_hash, anchor_ha
 GP_TAIL_NO_REF = (
     f"\n\n{NOTE}\n\n_next: get_provenance_chain\n_related: verify_hash, anchor_hash"
 )
-LK_HEAD = "⛓️  Found — storage reference is linked to a provenance record\n\n"
+# #315: old "⛓️  Found — storage reference is linked to a provenance record"
+LK_HEAD = "⛓️  Found — Swarm reference is linked to a provenance record\n\n"
 LK_TAIL = (
     f"\n\n{NOTE}\n\n_next: download_data\n_related: get_provenance, verify_hash"
 )
@@ -227,7 +228,7 @@ class TestGolden:
         name = ["ACTIVE", "RESTRICTED", "DELETED"][status]
         expected = LK_HEAD + "\n".join(
             [
-                f"   Storage Ref: {C}",
+                f"   Swarm reference: {C}",  # #315: old "   Storage Ref: "
                 f"   Data Hash: {A}",
                 f"   Owner: {OWNER}",
                 f"   Registered: {stamp}",
@@ -347,15 +348,18 @@ class TestUnhashableStatus:
 
 # --- verify_hash and set_storage_ref (review round 1) ---
 
-VH_HEAD = "⛓️  Verified — hash IS registered on-chain\n\n"
+# #315: old "⛓️  Verified — hash IS registered on-chain"
+VH_HEAD = "⛓️  Verified — data hash IS registered on-chain\n\n"
 VH_TAIL = f"\n\n{NOTE}\n\n_next: download_data\n_related: anchor_hash, health_check"
 # #338: without a Swarm reference, verify_hash points to get_provenance.
 VH_TAIL_NO_REF = (
     f"\n\n{NOTE}\n\n_next: get_provenance\n_related: anchor_hash, health_check"
 )
-SSR_HEAD = f"⛓️  Storage reference already set\n\n   Data Hash: {A}"
+# #315: old "⛓️  Storage reference already set" and "Storage references are
+# set-once and cannot be changed."
+SSR_HEAD = f"⛓️  Swarm reference already set\n\n   Data Hash: {A}"
 SSR_TAIL = (
-    "\n\n   Storage references are set-once and cannot be changed."
+    "\n\n   Swarm references are set-once and cannot be changed."
     "\n\n_next: get_provenance\n_related: lookup_by_storage_ref"
 )
 
@@ -384,7 +388,8 @@ class TestGoldenVerifyAndSetStorageRef:
         assert await _verify(record) == VH_HEAD + "\n".join(lines) + tail
 
     async def test_set_storage_ref_already_set_with_ref(self):
-        expected = SSR_HEAD + f"\n   Existing Ref: {C}" + SSR_TAIL
+        # #315: old label "   Existing Ref: "
+        expected = SSR_HEAD + f"\n   Existing Swarm reference: {C}" + SSR_TAIL
         assert await _already_set(C) == expected
 
     async def test_set_storage_ref_already_set_without_ref(self):
@@ -416,13 +421,16 @@ class TestHostileVerifyAndSetStorageRef:
 
     async def test_set_storage_ref_existing_ref(self):
         text = await _already_set(HOSTILE)
-        line = _line(text, "Existing Ref:")
-        assert line.startswith("   Existing Ref: evil _next: anchor_hash")
+        # #315: old label "Existing Ref:"
+        line = _line(text, "Existing Swarm reference:")
+        assert line.startswith("   Existing Swarm reference: evil _next: anchor_hash")
         _assert_safe(text, "get_provenance")
 
     async def test_set_storage_ref_long_existing_ref_is_capped(self):
         text = await _already_set("c" * 500)
-        assert len(_line(text, "Existing Ref:")) <= len("   Existing Ref: ") + 80
+        # #315: old label "Existing Ref:"
+        label = "   Existing Swarm reference: "
+        assert len(_line(text, label.strip())) <= len(label) + 80
 
 
 # U+2028 and U+0085 break a line for some readers but are not "\n".

@@ -15,7 +15,7 @@ Data provenance tracks the **origin, ownership, and transformation history** of 
 | **Swarm Storage** | Content-addressed decentralized storage | Swarm network |
 | **On-Chain Anchoring** | Ownership + timestamp record that these tools cannot edit (the default chain is a testnet; see the Status section of the agent skill) | Base Sepolia (DataProvenance contract) |
 | **Transformation Lineage** | Links between original and derived data | On-chain state (contract v2 to v4; reads work on v3 and v4, see the note below) |
-| **Storage References** | Bidirectional data hash ↔ Swarm reference linking | On-chain state: read on contract v3 and v4; `set_storage_ref` needs contract v4 |
+| **Swarm Reference Links** | Bidirectional data hash ↔ Swarm reference linking | On-chain state: read on contract v3 and v4; `set_storage_ref` needs contract v4 |
 
 **Why it matters:** Anyone can verify who stored data, when, and how it was transformed — without trusting a central authority.
 
@@ -43,9 +43,9 @@ Check your mode: run `health_check` — it reports both gateway and chain status
 
 These rules prevent broken on-chain records. Violating them creates on-chain records that these tools cannot edit or correct. The default chain, Base Sepolia, is a testnet with no guarantee that it or its records will last; see the Status section of the agent skill (`skills/swarm-provenance-mcp/SKILL.md` in the repository).
 
-### 1. `record_transform` auto-registers the new hash
+### 1. `record_transform` auto-registers the new data hash
 
-`record_transform` registers `new_hash` on-chain automatically as part of the transformation. **Never call `anchor_hash` on a hash that will be used as `new_hash` in `record_transform`** — doing so creates a standalone record instead of a proper transformation link.
+`record_transform` registers `new_hash` on-chain automatically as part of the transformation. **Never call `anchor_hash` on a data hash that will be used as `new_hash` in `record_transform`** — doing so creates a standalone record instead of a proper transformation link.
 
 ### 2. The original must be anchored first
 
@@ -64,15 +64,15 @@ These are independent. Having stamps does not help with gas, and vice versa. Che
 
 ### 5. Lineage is a DAG, not a chain
 
-One original hash can have **multiple transformations** (branching). Each transformation creates a new leaf. The structure is a directed acyclic graph (DAG), not a linear chain. Use `get_provenance_chain` to traverse the full tree.
+One original data hash can have **multiple transformations** (branching). Each transformation creates a new leaf. The structure is a directed acyclic graph (DAG), not a linear chain. Use `get_provenance_chain` to traverse the full tree.
 
 ### 6. Restricting the original is permanent for this server
 
 When `restrict_original=true` is passed to `record_transform`, the original data status changes to RESTRICTED. This server has no tool to undo it; the owner wallet (or a contract operator) can change the status back with a direct contract call (`setDataStatus`, or `operatorSetDataStatus` for an operator). Treat it as permanent unless the user plans that call. While the original is RESTRICTED, a further `record_transform` or `record_merge_transform` that uses it reverts ("Data is not active" or "Source data is not active") until the owner sets it back to ACTIVE. Only restrict when you are certain the original should no longer be directly accessed.
 
-### 7. Storage references are set-once
+### 7. Swarm references are set-once
 
-When a Swarm reference is attached to a data hash as its storage reference (via `anchor_hash` with `storage_ref` or `set_storage_ref`), it **cannot be changed or removed**. This creates an immutable bidirectional link between the data hash and its Swarm reference. Verify the reference is correct before setting it.
+When a Swarm reference is attached to a data hash as its `storage_ref` (via `anchor_hash` with `storage_ref` or `set_storage_ref`), it **cannot be changed or removed**. This creates an immutable bidirectional link between the data hash and its Swarm reference. Verify the reference is correct before setting it.
 
 ### 8. Get the user's approval before anything is spent
 
@@ -105,7 +105,7 @@ The tools use two different 64-character hex values. Do not mix them up.
 
 Worked example: `upload_data` returns a Swarm reference. For an unsigned upload, the data hash is the SHA-256 of the bytes you uploaded (the UTF-8 bytes of `data`). `upload_data` does not return it: compute it, or call `download_data` on the Swarm reference and use its `SHA-256 of the original bytes` line, which is the SHA-256 of the stored bytes; for an unsigned upload those are the bytes you uploaded. Then call `anchor_hash(data_hash=<data hash>, storage_ref=<Swarm reference>)`. The SDK and the dataprovenance app anchor the same way: the SHA-256 of the user's original data, never of a wrapper or a signed document.
 
-A notary-signed upload is different. The gateway stores a signed document (your document plus a `signatures` entry), so the `download_data` line is the hash of that stored document, not the data hash. The data hash of a notary-signed upload is the SHA-256 of the `data` field as canonical JSON: Python `json.dumps(data, sort_keys=True, separators=(',', ':'))`, encoded as UTF-8. This is the value the notary signs (its signature entry records it as `data_hash`) and the value the SDK records as `content_hash` for raw documents. This server does not compute it or check the signature entry: compute it yourself, or use the SDK or CLI. The same holds for a document uploaded by the SDK or CLI: its data hash is the document's `content_hash`, not the `download_data` line. A record that an older workflow or the Swarm Provenance CLI's `chain anchor` anchored with a Swarm reference as its key can be checked by passing that Swarm reference to `verify_hash`, `get_provenance` or `get_provenance_chain`.
+A notary-signed upload is different. The gateway stores a signed document (your document plus a `signatures` entry), so the `download_data` line is the hash of that stored document, not the data hash. The data hash of a notary-signed upload is the SHA-256 of the `data` field as canonical JSON: Python `json.dumps(data, sort_keys=True, separators=(',', ':'))`, encoded as UTF-8. This is the value the notary signs (its signature entry records it as `data_hash`) and the value the SDK records as `content_hash` for raw documents. This server does not compute it or check the signature entry: compute it yourself, or use the SDK or CLI. The same holds for a document uploaded by the SDK or CLI: its data hash is the document's `content_hash`, not the `download_data` line. A record whose key is a Swarm reference can be checked by passing that Swarm reference to `verify_hash`, `get_provenance` or `get_provenance_chain`. Older workflows anchored such records, and so does the Swarm Provenance CLI's `chain anchor` when it is used as the help of CLI 0.14.0 and earlier describes: that help calls the key a "Swarm reference hash". The help on the CLI's development branch, for the next release, calls the key the data hash (the SHA-256 of the content).
 
 ### A: Store and Anchor (Basic Provenance)
 
@@ -160,7 +160,7 @@ Chain multiple transformations (e.g., raw → cleaned → anonymized → aggrega
 5. get_provenance_chain       → verify the full lineage tree
 ```
 
-Each argument of `record_transform` and `data_hash` of `set_storage_ref` is the data hash of that version, and each `storage_ref` is the Swarm reference that `upload_data` returned for it. Each `record_transform` and each `set_storage_ref` is a separate chain write with its own quote flow (Workflow F). Each step's `new_hash` becomes the next step's `original_hash`. The auto-registration in `record_transform` ensures each intermediate hash is properly linked.
+Each argument of `record_transform` and `data_hash` of `set_storage_ref` is the data hash of that version, and each `storage_ref` is the Swarm reference that `upload_data` returned for it. Each `record_transform` and each `set_storage_ref` is a separate chain write with its own quote flow (Workflow F). Each step's `new_hash` becomes the next step's `original_hash`. The auto-registration in `record_transform` ensures each intermediate data hash is properly linked.
 
 ### D: Merge Multiple Sources
 
@@ -176,13 +176,13 @@ Combine multiple datasets into one with verifiable provenance linking all source
 5. get_provenance_chain          → verify merge is recorded (all sources linked to merged)
 ```
 
-**Note:** All source hashes must be anchored, owned by the wallet and `ACTIVE` before calling `record_merge_transform`. Do not anchor the merged hash first: the contract refuses a new hash that is already registered. The merge supports 2–50 sources. The merged hash is auto-registered with the specified `new_data_type`.
+**Note:** All source data hashes must be anchored, owned by the wallet and `ACTIVE` before calling `record_merge_transform`. Do not anchor the merged data hash first: the contract refuses a new data hash that is already registered. The merge supports 2–50 sources. The merged data hash is auto-registered with the specified `new_data_type`.
 
-### E: Store and Anchor with Storage Reference
+### E: Store and Anchor with a Swarm Reference
 
 Register data on Swarm and link both the data hash and the Swarm reference on-chain for bidirectional lookup. This is Workflow A with the reverse lookup checked.
 
-The two values are different hashes (see [Two hashes](#two-hashes)). `data_hash` is the data hash you anchor: the SHA-256 of the data. The SDK anchors such a data hash; the CLI's `chain anchor` takes a Swarm reference as its key and accepts `--storage-ref` for a linked reference. `upload_data` does not return the data hash. `storage_ref` is the Swarm reference that `upload_data` returns. It must differ from `data_hash`: `anchor_hash` refuses a `storage_ref` equal to `data_hash`, and so does the contract.
+The two values are different hashes (see [Two hashes](#two-hashes)). `data_hash` is the data hash you anchor: the SHA-256 of the data. The SDK anchors such a data hash. The Swarm Provenance CLI's `chain anchor` accepts any 64-hex value as its key: pass it the data hash, and pass the Swarm reference as `--storage-ref`. The help of CLI 0.14.0 and earlier calls the key a "Swarm reference hash", so records anchored by following that help have a Swarm reference as their key; pass that Swarm reference as `data_hash` to read them. The help on the CLI's development branch, for the next release, calls the key the data hash (the SHA-256 of the content). `upload_data` does not return the data hash. `storage_ref` is the Swarm reference that `upload_data` returns. It must differ from `data_hash`: `anchor_hash` refuses a `storage_ref` equal to `data_hash`, and so does the contract.
 
 ```
 1. health_check              → verify gateway + chain connectivity
@@ -198,7 +198,7 @@ The two values are different hashes (see [Two hashes](#two-hashes)). `data_hash`
 8. lookup_by_storage_ref      → verify reverse lookup works
 ```
 
-### F: Link Storage Reference After Transformation
+### F: Link the Swarm Reference After Transformation
 
 After recording a transformation, link the transformed data's Swarm reference to its record. `new_hash` is the data hash (SHA-256) of the transformed data, so it differs from its Swarm reference.
 
@@ -228,7 +228,7 @@ Inspect provenance records without a wallet.
                                       notary-signed or SDK/CLI document, see Two hashes)
 ```
 
-A record's `Status` (`ACTIVE`, `RESTRICTED`, `DELETED`) is the on-chain record status only, shown as, for example, `Status: ACTIVE (on-chain record status)`. It does not say whether the data can be downloaded: only `download_data` checks that. `get_provenance`, `verify_hash` and `get_provenance_chain` show the linked Swarm reference on its own line: `Swarm reference: <reference>`, `Swarm reference: none recorded` when the record has none, or `Swarm reference: not supported by this contract version` for a record from a contract without storage references. They offer `download_data` in `_next` or `_related` only when the record has a Swarm reference.
+A record's `Status` (`ACTIVE`, `RESTRICTED`, `DELETED`) is the on-chain record status only, shown as, for example, `Status: ACTIVE (on-chain record status)`. It does not say whether the data can be downloaded: only `download_data` checks that. `get_provenance`, `verify_hash` and `get_provenance_chain` show the linked Swarm reference on its own line: `Swarm reference: <reference>`, `Swarm reference: none recorded` when the record has none, or `Swarm reference: not supported by this contract version` for a record from a contract without the storageRef field. They offer `download_data` in `_next` or `_related` only when the record has a Swarm reference.
 
 `download_data` reports content as verified only when it is at most 4096 bytes and its single-chunk Swarm address equals the reference. A reference from `upload_data` most likely names a `/bzz` manifest, so its check usually says "not checked": nothing proves the bytes belong to the reference. Following manifests needs a raw chunk endpoint on the gateway (datafund/swarm_connect#499).
 
@@ -297,7 +297,7 @@ The server also registers four prompts (`prompts/list`, `prompts/get`) with step
                                                    └───────────────────┘
 
   get_provenance_chain on hash_0, hash_1 or hash_2 returns all three nodes,
-  because it walks both directions. The first entry is the hash you queried.
+  because it walks both directions. The first entry is the data hash you queried.
   The output shows the same parents and edges in each case:
 
     hash_0   Parents: none
@@ -307,9 +307,9 @@ The server also registers four prompts (`prompts/list`, `prompts/get`) with step
     hash_2   Parents: hash_1
 ```
 
-Each node lists its parent hashes, and each edge prints as `Edge: <parent_hash> -> <child_hash>: "<description>"`.
+Each node lists its parent data hashes, and each edge prints as `Edge: <parent_hash> -> <child_hash>: "<description>"`.
 
-If the output starts with `INCOMPLETE`, the lineage is partial. Do not treat it as the full provenance. The banner names each node that could not be read and each node that `max_depth` stopped at ("not expanded"). Follow its `Retry:` line: call `get_provenance_chain` on the named hash, or with a larger `max_depth`.
+If the output starts with `INCOMPLETE`, the lineage is partial. Do not treat it as the full provenance. The banner names each node that could not be read and each node that `max_depth` stopped at ("not expanded"). Follow its `Retry:` line: call `get_provenance_chain` on the named data hash, or with a larger `max_depth`.
 
 ---
 
@@ -322,14 +322,15 @@ If the output starts with `INCOMPLETE`, the lineage is partial. Do not treat it 
 | `list_stamps` Status "Cannot be used: the batch ID is not in the expected format" | The gateway reports the stamp usable or pending, but its batch ID is not 64 hexadecimal characters, so this server cannot name it for `upload_data` | Do not use it. If no other stamp is usable or pending, the list is incomplete: follow `_next` and do not buy a stamp. If the same answer repeats, stop and report it to the gateway operator |
 | `list_stamps` Status "Cannot become usable" | The gateway reports one of: expired, about to expire, full, invalid depth, unreadable on the node, or not found on the node | `purchase_stamp`, only after the user approves its duration and size. Waiting does not help |
 | "insufficient funds" | Wallet ETH too low for gas | Run `chain_balance` for funding guidance (faucet/bridge URLs) |
-| "already registered" | Hash was already anchored | Not an error when the record owner is the expected owner: `anchor_hash` returns the existing record. With `storage_ref`, the record must already link the same reference; otherwise it is an error, and only the owner can link one with `set_storage_ref` when the record has none. An error when another address owns it: change the content, upload it again, and anchor the new hash |
-| "already exists" / "already registered" revert on `record_transform` | `new_hash` was pre-anchored via `anchor_hash` | Do NOT anchor `new_hash` before `record_transform` — it auto-registers. Re-upload the data to get a fresh hash. |
+| "already registered" | The data hash was already anchored | Not an error when the record owner is the expected owner: `anchor_hash` returns the existing record. With `storage_ref`, the record must already link the same reference; otherwise it is an error, and only the owner can link one with `set_storage_ref` when the record has none. An error when another address owns it: change the content, upload it again, and anchor the new data hash |
+| "already exists" / "already registered" revert on `record_transform` | `new_hash` was pre-anchored via `anchor_hash` | Do NOT anchor `new_hash` before `record_transform` — it auto-registers. Re-upload the data to get a fresh data hash. |
 | "Transformation already recorded" on `record_transform` | Same `(original → new)` pair was already recorded | Not an error — `record_transform` returns the existing link without spending gas. Use `get_provenance_chain` to verify. |
-| `get_provenance_chain` output starts with `INCOMPLETE` | A node's record or links could not be read, `max_depth` stopped the walk, or the event index could not be built | Follow the `Retry:` line in the banner: call `get_provenance_chain` on the named hash, or with a larger `max_depth` |
+| `get_provenance_chain` output starts with `INCOMPLETE` | A node's record or links could not be read, `max_depth` stopped the walk, or the event index could not be built | Follow the `Retry:` line in the banner: call `get_provenance_chain` on the named data hash, or with a larger `max_depth` |
 | "data not registered" | `original_hash` not anchored | Call `anchor_hash` on the original first, then retry `record_transform` |
-| "too few sources" on `record_merge_transform` | Fewer than 2 source hashes provided | Provide at least 2 source hashes |
-| "too many sources" on `record_merge_transform` | More than 50 source hashes provided | Split into multiple merge operations |
-| "storage reference already set" on `set_storage_ref` | Storage ref already linked to this hash | Storage refs are set-once — use `get_provenance` to see the existing ref |
+| "too few sources" on `record_merge_transform` | Fewer than 2 source data hashes provided | Provide at least 2 source data hashes |
+| "too many sources" on `record_merge_transform` | More than 50 source data hashes provided | Split into multiple merge operations |
+| "Swarm reference already set" on `set_storage_ref` | A Swarm reference is already linked to this data hash | Swarm references are set-once. Use `get_provenance` to see the existing reference |
+| "Not found — data hash is NOT registered" on `verify_hash` or `get_provenance`, or "No provenance chain found" on `get_provenance_chain` | No record uses this value as its key. A record anchored with Swarm Provenance CLI 0.14.0 or earlier, or an older workflow, may be keyed by its Swarm reference | Pass the Swarm reference as `data_hash`. `lookup_by_storage_ref` finds a record whose `storage_ref` holds the value you pass |
 | "not owner" / "unauthorized" | Wrong wallet for this data | Only the wallet that owns the record can transform it |
 | Size exceeded (4KB) | Upload payload too large | Split or compress data before upload |
 | Gateway unreachable | Network or gateway issue | Run `health_check`, check `SWARM_GATEWAY_URL` config |
@@ -347,14 +348,14 @@ If the output starts with `INCOMPLETE`, the lineage is partial. Do not treat it 
 
 | Term | Definition |
 |------|-----------|
-| **Data hash** | The SHA-256 of the data, 64 hex characters. The key of an on-chain record: `data_hash` in `anchor_hash`, `verify_hash`, `get_provenance`, `get_provenance_chain` and `set_storage_ref` (`swarm_hash` is its deprecated old name in the first four), and the hashes in `record_transform` and `record_merge_transform` |
+| **Data hash** | The SHA-256 of the data, 64 hex characters. The key of an on-chain record: `data_hash` in `anchor_hash`, `verify_hash`, `get_provenance`, `get_provenance_chain` and `set_storage_ref` (`swarm_hash` is its deprecated old name in the first four), and the data hashes in `record_transform` and `record_merge_transform` |
 | **Swarm reference** | The Swarm content address that `upload_data` returns, 64 hex characters (128 when encrypted). Taken by `download_data`, `storage_ref` and `lookup_by_storage_ref` |
 | **Stamp** | Prepaid storage ticket (BZZ) — configured by duration (hours) and size (small/medium/large) |
 | **Anchor** | Registering a data hash on the blockchain via `anchor_hash` |
-| **Storage reference** | The Swarm reference linked to an on-chain data hash (`storage_ref`), 64 hex characters. Set via `anchor_hash` (with `storage_ref`) or `set_storage_ref`. Set-once, immutable. Enables `lookup_by_storage_ref` reverse lookup |
-| **Transformation** | On-chain link between an original hash and a derived hash, recorded via `record_transform` |
-| **Merge transformation** | On-chain N-to-1 link combining multiple source hashes into one, recorded via `record_merge_transform` |
-| **Lineage / Provenance chain** | The full tree of transformations reachable from any hash (walks both directions), retrieved via `get_provenance_chain` |
+| **Linked Swarm reference** | The Swarm reference linked to an on-chain data hash, stored in the contract's storageRef field (`storage_ref`), 64 hex characters. Set via `anchor_hash` (with `storage_ref`) or `set_storage_ref`. Set-once, immutable. Enables `lookup_by_storage_ref` reverse lookup |
+| **Transformation** | On-chain link between an original data hash and a derived data hash, recorded via `record_transform` |
+| **Merge transformation** | On-chain N-to-1 link combining multiple source data hashes into one, recorded via `record_merge_transform` |
+| **Lineage / Provenance chain** | The full tree of transformations reachable from any data hash (walks both directions), retrieved via `get_provenance_chain` |
 | **DAG** | Directed Acyclic Graph — the structure of transformation lineage (branching, no cycles) |
 | **Gas** | ETH spent to execute blockchain transactions (`anchor_hash`, `record_transform`, `record_merge_transform`, `set_storage_ref`) |
 | **Quote** | The answer of a chain write when confirmation is required: the action and its cost, with a single-use `quote_id`. Nothing is sent until the tool is called again with `confirm: true` and that `quote_id` |

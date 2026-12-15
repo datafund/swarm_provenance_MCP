@@ -183,7 +183,9 @@ class TestStatusLine:
         name = ["ACTIVE", "RESTRICTED", "DELETED"][status]
         assert _line(text, "Status:") == f"   Status: {name}{SUFFIX}"
         # The echo of the queried reference is unchanged.
-        assert f"   Storage Ref: {C}\n" in text
+        # The echo of the queried reference keeps its value; #315 renamed its
+        # label from "   Storage Ref: " to "   Swarm reference: ".
+        assert f"   Swarm reference: {C}\n" in text
 
 
 # --- Swarm reference line ---
@@ -418,20 +420,95 @@ def _listed():
     return {t.name: t for t in tools}
 
 
+# #315 changed these tool texts on purpose (old -> new). The base capture
+# keeps the old text; test_with_wallet_client_unchanged applies this map to
+# it, each pair exactly once, and then compares exactly.
+TOOL_DESCRIPTION_CHANGES_315 = {
+    "anchor_hash": [
+        (
+            "If the hash is already registered",
+            "If the data hash is already registered",
+        ),
+        (
+            "Do not use this on hashes that will be",
+            "Do not use this on data hashes that will be",
+        ),
+    ],
+    "record_transform": [
+        (
+            "The original hash must already be anchored",
+            "The original data hash must already be anchored",
+        ),
+    ],
+    "record_merge_transform": [
+        (
+            "All source hashes must be already anchored",
+            "All source data hashes must be already anchored",
+        ),
+    ],
+    "get_provenance_chain": [
+        (
+            "Can be called on a leaf, middle, or root hash.",
+            "Can be called on the data hash of a leaf, middle, or root node.",
+        ),
+        (
+            "Each node lists its parent hashes,",
+            "Each node lists its parent data hashes,",
+        ),
+        ("names those hashes,", "names those data hashes,"),
+    ],
+}
+# (tool, inputSchema property) -> [(old, new)] for property descriptions.
+INPUT_DESCRIPTION_CHANGES_315 = {
+    ("verify_hash", "expected_owner"): [
+        (
+            "If the hash is registered to a different owner",
+            "If the data hash is registered to a different owner",
+        ),
+    ],
+}
+
+
+def _apply_315(text, changes):
+    for old, new in changes:
+        assert text.count(old) == 1, (old, text)
+        text = text.replace(old, new)
+    return text
+
+
+def _golden_after_315(golden):
+    """The base capture with the #315 term changes applied."""
+    import copy
+
+    golden = copy.deepcopy(golden)
+    for name, changes in TOOL_DESCRIPTION_CHANGES_315.items():
+        golden[name]["description"] = _apply_315(
+            golden[name]["description"], changes
+        )
+    for (name, prop), changes in INPUT_DESCRIPTION_CHANGES_315.items():
+        entry = golden[name]["inputSchema"]["properties"][prop]
+        entry["description"] = _apply_315(entry["description"], changes)
+    return golden
+
+
 class TestWriteToolDescriptions:
     def test_with_wallet_client_unchanged(self, mode):
         """Full mode with a wallet client lists every tool exactly as the base
         did. The golden is the list_tools output (description and
         inputSchema) captured from origin/development at 30bd8f6 with
         CHAIN_ENABLED=true, a valid key and a wallet client. Only the
-        descriptions of verify_hash and get_provenance change on purpose."""
+        descriptions of verify_hash and get_provenance change on purpose,
+        plus the #315 term changes, applied to the capture first
+        (TOOL_DESCRIPTION_CHANGES_315, INPUT_DESCRIPTION_CHANGES_315)."""
         import json
         from pathlib import Path
 
         fixture = Path(__file__).parent / "fixtures"
-        golden = json.loads(
-            (fixture / "list_tools_full_wallet_base_338.json").read_text(
-                encoding="utf-8"
+        golden = _golden_after_315(
+            json.loads(
+                (fixture / "list_tools_full_wallet_base_338.json").read_text(
+                    encoding="utf-8"
+                )
             )
         )
         mode("full", key=VALID_KEY, client=True)

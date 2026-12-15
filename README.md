@@ -49,8 +49,8 @@ This MCP server is specifically designed for provenance data use cases, leveragi
 - **Health Monitoring**: Check gateway and Swarm network connectivity
 - **Chain Diagnostics**: Check RPC connectivity with `chain_health` (on by default) and the wallet balance with `chain_balance` (needs `CHAIN_ENABLED=true` and `PROVENANCE_WALLET_KEY`)
 - **On-Chain Anchoring** (optional, needs `CHAIN_ENABLED=true` and `PROVENANCE_WALLET_KEY`): Register data hashes (the SHA-256 of the data) on-chain for immutable provenance records, linked to their Swarm reference
-- **Transformation Lineage** (optional): Record data transformations with [`record_transform`](#record_transform-optional--requires-chain_enabledtrue-and-provenance_wallet_key) and follow the lineage of a hash with [`get_provenance_chain`](#get_provenance_chain-on-by-default-chain_enabledfalse-turns-it-off). For step-by-step workflows, see [Record a Transformation](swarm_provenance_mcp/SKILLS.md#b-record-a-transformation), [Multi-Step Pipeline](swarm_provenance_mcp/SKILLS.md#c-multi-step-pipeline) and [Transformation Chain](swarm_provenance_mcp/SKILLS.md#transformation-chain) in SKILLS.md
-- **Merge Transformations** (optional): Record N-to-1 merge transformations combining multiple source hashes into one with [`record_merge_transform`](#record_merge_transform-optional--requires-chain_enabledtrue-and-provenance_wallet_key). For the workflow, see [Merge Multiple Sources](swarm_provenance_mcp/SKILLS.md#d-merge-multiple-sources) in SKILLS.md
+- **Transformation Lineage** (optional): Record data transformations with [`record_transform`](#record_transform-optional--requires-chain_enabledtrue-and-provenance_wallet_key) and follow the lineage of a data hash with [`get_provenance_chain`](#get_provenance_chain-on-by-default-chain_enabledfalse-turns-it-off). For step-by-step workflows, see [Record a Transformation](swarm_provenance_mcp/SKILLS.md#b-record-a-transformation), [Multi-Step Pipeline](swarm_provenance_mcp/SKILLS.md#c-multi-step-pipeline) and [Transformation Chain](swarm_provenance_mcp/SKILLS.md#transformation-chain) in SKILLS.md
+- **Merge Transformations** (optional): Record N-to-1 merge transformations combining multiple source data hashes into one with [`record_merge_transform`](#record_merge_transform-optional--requires-chain_enabledtrue-and-provenance_wallet_key). For the workflow, see [Merge Multiple Sources](swarm_provenance_mcp/SKILLS.md#d-merge-multiple-sources) in SKILLS.md
 
 ## Installation
 
@@ -550,13 +550,13 @@ Test blockchain RPC connectivity for on-chain provenance. Returns connection sta
 ```
 
 #### `anchor_hash` *(optional — requires `CHAIN_ENABLED=true` and `PROVENANCE_WALLET_KEY`)*
-Register a data hash on the blockchain, creating an immutable provenance record with owner, timestamp, and data type. `data_hash` is the data hash: the SHA-256 of the data. `storage_ref` is the Swarm reference that `upload_data` returned; the two must differ. Example: `upload_data` returns a Swarm reference; for an unsigned upload, the data hash is the SHA-256 of the uploaded bytes (the `SHA-256 of the original bytes` line of `download_data`); then call `anchor_hash(data_hash=<data hash>, storage_ref=<Swarm reference>)`. For a notary-signed upload, the data hash is the SHA-256 of the `data` field as canonical JSON (Python `json.dumps(data, sort_keys=True, separators=(',', ':'))`), the value the notary signs; this server does not compute it, and the `download_data` line is then the hash of the stored signed document. Costs gas. If the hash is already registered to the expected owner (`owner`, or the wallet address), it returns the existing record without error. With `storage_ref`, this holds only when the record already links the same storage reference; otherwise it returns an error that shows the existing reference. If another address owns the record, it returns an error that shows both addresses, and it sends no transaction.
+Register a data hash on the blockchain, creating an immutable provenance record with owner, timestamp, and data type. `data_hash` is the data hash: the SHA-256 of the data. `storage_ref` is the Swarm reference that `upload_data` returned; the two must differ. Example: `upload_data` returns a Swarm reference; for an unsigned upload, the data hash is the SHA-256 of the uploaded bytes (the `SHA-256 of the original bytes` line of `download_data`); then call `anchor_hash(data_hash=<data hash>, storage_ref=<Swarm reference>)`. For a notary-signed upload, the data hash is the SHA-256 of the `data` field as canonical JSON (Python `json.dumps(data, sort_keys=True, separators=(',', ':'))`), the value the notary signs; this server does not compute it, and the `download_data` line is then the hash of the stored signed document. Costs gas. If the data hash is already registered to the expected owner (`owner`, or the wallet address), it returns the existing record without error. With `storage_ref`, this holds only when the record already links the same Swarm reference; otherwise it returns an error that shows the existing reference. If another address owns the record, it returns an error that shows both addresses, and it sends no transaction.
 
 **Parameters:**
 - `data_hash` (string, required): The data hash to anchor: the SHA-256 of the data, 64 hex characters. `swarm_hash`, its old name, is deprecated but still accepted
 - `data_type` (string): Data type/category (default: `swarm-provenance`). Must not be empty or only whitespace; at most 64 characters and 64 UTF-8 bytes
 - `owner` (string): Ethereum address to register as owner (defaults to wallet address; requires delegate authorization for other addresses). The wallet's own address and the zero address are refused; a mixed-case address must have a valid EIP-55 checksum
-- `storage_ref` (string): Optional Swarm reference to link bidirectionally: the 64-character hex reference that `upload_data` returned. Enables reverse lookup via `lookup_by_storage_ref`. Works with or without `owner`. With `owner`, the server calls the `registerDataFor` overload that takes a storage reference. A reference equal to `data_hash` or all zeros is refused
+- `storage_ref` (string): Optional Swarm reference to link bidirectionally: the 64-character hex reference that `upload_data` returned. Enables reverse lookup via `lookup_by_storage_ref`. Works with or without `owner`. With `owner`, the server calls the `registerDataFor` overload that takes a Swarm reference (the contract's storageRef). A reference equal to `data_hash` or all zeros is refused
 - `confirm` (boolean): Set to `true`, together with `quote_id`, to send the transaction. See [Safety behavior](#safety-behavior)
 - `quote_id` (string): The `quote_id` from the quote for exactly these arguments (single use, valid for 10 minutes)
 
@@ -605,7 +605,7 @@ Retrieve the full on-chain provenance record for a data hash (the SHA-256 of the
 ```
 
 #### `record_transform` *(optional — requires `CHAIN_ENABLED=true` and `PROVENANCE_WALLET_KEY`)*
-Record a data transformation on-chain, linking the original data to its transformed version. Creates a verifiable lineage trail. The original hash must already be anchored. Costs gas. If the same `(original → new)` pair is already recorded, returns the existing link without spending gas (idempotent).
+Record a data transformation on-chain, linking the original data to its transformed version. Creates a verifiable lineage trail. The original data hash must already be anchored. Costs gas. If the same `(original → new)` pair is already recorded, returns the existing link without spending gas (idempotent).
 
 **Parameters:**
 - `original_hash` (string, required): The data hash of the original data: its SHA-256, 64 hex characters (must be already anchored)
@@ -629,7 +629,7 @@ Record a data transformation on-chain, linking the original data to its transfor
 ```
 
 #### `record_merge_transform` *(optional — requires `CHAIN_ENABLED=true` and `PROVENANCE_WALLET_KEY`)*
-Record an N-to-1 merge transformation on-chain, combining multiple source hashes into a single new hash. All source hashes must be already anchored. Costs gas. Needs contract v2 or later; see [Contract versions](#contract-versions). The default Base Sepolia contract supports merges.
+Record an N-to-1 merge transformation on-chain, combining multiple source data hashes into a single new data hash. All source data hashes must be already anchored. Costs gas. Needs contract v2 or later; see [Contract versions](#contract-versions). The default Base Sepolia contract supports merges.
 
 **Parameters:**
 - `source_hashes` (array of strings, required): 2–50 data hashes of the sources to merge (the SHA-256 of each, 64 hex characters)
@@ -658,13 +658,13 @@ Record an N-to-1 merge transformation on-chain, combining multiple source hashes
 #### `get_provenance_chain` *(on by default; `CHAIN_ENABLED=false` turns it off)*
 Follow the transformation lineage for a data hash (the SHA-256 of the data). The tool reads the links from the contract state. Shows how data evolved — from original to each derived version. Read-only — no gas or wallet key required. For the contract versions it works on, see [Contract versions](#contract-versions).
 
-Each node in the output lists its parent hashes, and each transformation prints as an edge: `Edge: <parent_hash> -> <child_hash>: "<description>"`.
+Each node in the output lists its parent data hashes, and each transformation prints as an edge: `Edge: <parent_hash> -> <child_hash>: "<description>"`.
 
 The tool returns the nodes it could read. When the lineage is partial, the output starts with an `INCOMPLETE` banner and `_next` is `get_provenance_chain`. The banner lists:
 - each node whose record or links could not be read, with a fixed label and the exception class name;
 - each node that `max_depth` stopped at, marked "not expanded" (this is not an error).
 
-The banner ends with a `Retry:` line: call `get_provenance_chain` on the named hash, or with a larger `max_depth`. RPC transport errors are not reported this way: the server fails over to the next RPC endpoint, or returns a retryable error.
+The banner ends with a `Retry:` line: call `get_provenance_chain` on the named data hash, or with a larger `max_depth`. RPC transport errors are not reported this way: the server fails over to the next RPC endpoint, or returns a retryable error.
 
 **Parameters:**
 - `data_hash` (string, required): The data hash to trace lineage for: the SHA-256 of the data, 64 hex characters. `swarm_hash`, its old name, is deprecated but still accepted. A record that an older workflow or the Swarm Provenance CLI anchored with a Swarm reference as its key can be checked by passing that Swarm reference.
@@ -1022,9 +1022,9 @@ Expected: the usable postage stamps with the most time left and a count line, or
 Claude will walk through: finding a usable stamp (or, with your approval, purchasing one and waiting for it to propagate), uploading the data, and returning the Swarm reference.
 
 **Verify on-chain (if chain enabled):**
-> "Anchor the uploaded hash on-chain and verify it"
+> "Anchor the data hash of the upload on-chain and verify it"
 
-Claude will register the hash on the blockchain and confirm the provenance record.
+Claude will register the data hash on the blockchain and confirm the provenance record.
 
 ### Troubleshooting Setup
 
@@ -1137,9 +1137,9 @@ This MCP server is designed to work with AI agents that support the Model Contex
 4. **Timeout errors**: Increase timeout values if operations are taking too long
 5. **Chain: "wallet key not configured"**: Set `PROVENANCE_WALLET_KEY` in the env file (`~/.config/swarm-provenance-mcp/.env`, see [Enable chain writes](#enable-chain-writes)) for write operations (`anchor_hash`, `record_transform`, `set_storage_ref`). Read-only tools work without it. The server's message also names the MCP client's `"env"` block; prefer the env file, because client configuration files are often committed, synced or pasted into a conversation. If the error says the key is not a valid private key, fix the value (64 hexadecimal characters, with or without 0x) and restart the server.
 6. **Chain: "insufficient funds"**: Fund your wallet with testnet ETH (Base Sepolia faucet) or bridge ETH to Base mainnet. Run `chain_balance` for guidance.
-7. **Chain: "already registered"**: The hash is already anchored on-chain. If the result is an error, another address owns the record. Registration is first-come, so to anchor a record you own, change the content, upload it again, and anchor the new hash. Use `get_provenance` to view the existing record.
+7. **Chain: "already registered"**: The data hash is already anchored on-chain. If the result is an error, another address owns the record. Registration is first-come, so to anchor a record you own, change the content, upload it again, and anchor the new data hash. Use `get_provenance` to view the existing record.
 8. **Chain: "transformation already recorded"**: The `(original → new)` link already exists on-chain. No gas spent — use `get_provenance_chain` to verify the lineage.
-9. **Chain: "too few/many sources"**: `record_merge_transform` requires 2–50 source hashes. Adjust the `source_hashes` array accordingly.
+9. **Chain: "too few/many sources"**: `record_merge_transform` requires 2–50 source data hashes. Adjust the `source_hashes` array accordingly.
 
 ### Logging
 

@@ -456,12 +456,6 @@ KEY_ARG_ENTRY = re.compile(
 EXEMPT_REVERT_MATCH = "storage ref"
 
 
-# The "Storage Ref:" lines of verify_hash and get_provenance belong to #341
-# (issue #338), which replaces them with a "Swarm reference:" line. Remove
-# this exemption when #341 is merged.
-EXEMPT_UNTIL_341 = "\n   Storage Ref: "
-
-
 def _string_parts(path):
     """Every string constant in a module, f-string parts included."""
     tree = ast.parse(path.read_text("utf-8"))
@@ -491,13 +485,13 @@ class TestStaticScan:
         bad = [
             (line, text)
             for line, text in _string_parts(PKG / "server.py")
-            if text != EXEMPT_UNTIL_341
-            and (OLD_OUTPUT_TERMS.search(text) or OLD_HEADLINES.search(text))
+            if OLD_OUTPUT_TERMS.search(text) or OLD_HEADLINES.search(text)
         ]
         assert bad == []
-        parts = _string_parts(PKG / "server.py")
-        exempt = [t for _, t in parts if t == EXEMPT_UNTIL_341]
-        assert len(exempt) <= 2
+        # No "Storage Ref" label is left in server.py (#341 replaced the last
+        # two, in verify_hash and get_provenance).
+        source = (PKG / "server.py").read_text("utf-8")
+        assert source.count("Storage Ref") == 0
 
     @pytest.mark.parametrize("name", CHAIN_MODULES)
     def test_docstrings_use_the_two_terms(self, name):

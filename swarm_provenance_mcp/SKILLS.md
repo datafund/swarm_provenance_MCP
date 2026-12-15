@@ -31,6 +31,8 @@ Not every setup has all features. What you can do depends on your configuration:
 | **Read-Only Chain** (default) | Gateway URL, `CHAIN_ENABLED` unset | All storage tools + `chain_health`, `verify_hash`, `get_provenance`, `get_provenance_chain`, `lookup_by_storage_ref` |
 | **Full Provenance** | + `CHAIN_ENABLED=true` and `PROVENANCE_WALLET_KEY` (funded) | All tools including `anchor_hash`, `record_transform`, `record_merge_transform`, `set_storage_ref`, `chain_balance` |
 
+With `CHAIN_ENABLED=true` and no usable wallet (`PROVENANCE_WALLET_KEY` unset or not a valid private key, or a failed start-up check), `chain_balance` and the write tools stay listed. Their descriptions start with what is missing, and no `_next` or `_related` hint offers them. With `CHAIN_ENABLED` unset they are not listed and hints never name them.
+
 Check your mode: run `health_check` — it reports both gateway and chain status. With `CHAIN_ENABLED` unset it says that the write tools need `CHAIN_ENABLED=true` and `PROVENANCE_WALLET_KEY`; a wallet key alone does not turn them on. When a newer release is on PyPI, `health_check` adds an `_update:` line with `uvx swarm-provenance-mcp@latest` (`UPDATE_CHECK=false` turns the check off).
 
 > **Note:** The DataProvenance contract has four deployments on Base Sepolia, named v1 to v4 in deployment order: v1 `0x9a3c6F47B69211F05891CCb7aD33596290b9fE64`, v2 `0xD4a724CD7f5C4458cD2d884C2af6f011aC3Af80a`, v3 `0xb309dDe00819668ac74075813108659d4332D2cC` and v4 `0x3945aDfd5Df9ab2F5cB4Ca0eb3D4384CC3650322`. The `base-sepolia` default is v4. Use contract v3 or v4 with this server. `set_storage_ref` needs contract v4. On contract v1 and v2, the tools that read a record do not work: `anchor_hash`, `verify_hash`, `get_provenance`, `get_provenance_chain`, `set_storage_ref` and `lookup_by_storage_ref` ([#296](https://github.com/datafund/swarm_provenance_MCP/issues/296)).
@@ -217,7 +219,7 @@ Inspect provenance records without a wallet.
 
 ```
 1. verify_hash(<data hash>, expected_owner?) → check if the data hash is registered, get basic info; fails if expected_owner differs
-2. get_provenance(<data hash>)    → full record: owner, timestamp, status, storage ref, transformations
+2. get_provenance(<data hash>)    → full record: owner, timestamp, on-chain record status, Swarm reference, transformations
 3. lookup_by_storage_ref(<Swarm reference>) → reverse lookup: the linked data hash and record
 4. get_provenance_chain(<data hash>) → follow transformation lineage tree
 5. download_data(<Swarm reference>) → retrieve the actual data from Swarm; read its "Reference check" line,
@@ -225,6 +227,8 @@ Inspect provenance records without a wallet.
                                       (they match for an unsigned upload_data; not for a
                                       notary-signed or SDK/CLI document, see Two hashes)
 ```
+
+A record's `Status` (`ACTIVE`, `RESTRICTED`, `DELETED`) is the on-chain record status only, shown as, for example, `Status: ACTIVE (on-chain record status)`. It does not say whether the data can be downloaded: only `download_data` checks that. `get_provenance`, `verify_hash` and `get_provenance_chain` show the linked Swarm reference on its own line: `Swarm reference: <reference>`, `Swarm reference: none recorded` when the record has none, or `Swarm reference: not supported by this contract version` for a record from a contract without storage references. They offer `download_data` in `_next` or `_related` only when the record has a Swarm reference.
 
 `download_data` reports content as verified only when it is at most 4096 bytes and its single-chunk Swarm address equals the reference. A reference from `upload_data` most likely names a `/bzz` manifest, so its check usually says "not checked": nothing proves the bytes belong to the reference. Following manifests needs a raw chunk endpoint on the gateway (datafund/swarm_connect#499).
 

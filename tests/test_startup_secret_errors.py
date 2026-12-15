@@ -273,7 +273,12 @@ class TestChainInitLogLines:
     def test_init_failure_masks_rpc_urls_without_scheme(self, tmp_path):
         proc = _chain_start(tmp_path, "RuntimeError")
         assert proc.returncode == 0, proc.stderr
-        line = _log_line(proc.stderr, "Chain client init failed:")
+        # #338: with a key set the line says writes are unavailable (before:
+        # "Chain client init failed: ...").
+        line = _log_line(
+            proc.stderr,
+            "Chain writes unavailable: the write client could not be created",
+        )
         assert "127.0.0.1" in line
         for part in ("RPCSECRET", "QSECRET", "FBSECRET"):
             assert part not in proc.stderr

@@ -214,7 +214,7 @@ ignored, the server logs a warning at start-up.
 - `MAX_STAMP_DURATION_HOURS`: Maximum `duration_hours` for `purchase_stamp` / `extend_stamp` (default: `8760`)
 - `UPDATE_CHECK`: Let `health_check` ask `pypi.org` whether a newer release exists and, if so, add a line with `uvx swarm-provenance-mcp@latest` (default: `true`). The check waits at most 3 seconds in total (DNS, connect and the answer), keeps the answer for a day (an hour after a failure) and never fails `health_check`; when it cannot reach PyPI in time it says nothing. Only final releases are compared: a running development or release-candidate build gets no notice
 
-By default the read-only chain tools are listed: `chain_health`, `verify_hash`, `get_provenance`, `get_provenance_chain` and `lookup_by_storage_ref`. They work without a wallet key. With `CHAIN_ENABLED=true`, `chain_balance` and the write tools `anchor_hash`, `record_transform`, `record_merge_transform` and `set_storage_ref` are listed too; they require `PROVENANCE_WALLET_KEY` with a funded wallet. Blockchain dependencies (web3, eth-account) are included in the default install.
+By default the read-only chain tools are listed: `chain_health`, `verify_hash`, `get_provenance`, `get_provenance_chain` and `lookup_by_storage_ref`. They work without a wallet key. With `CHAIN_ENABLED=true`, `chain_balance` and the write tools `anchor_hash`, `record_transform`, `record_merge_transform` and `set_storage_ref` are listed too; they require `PROVENANCE_WALLET_KEY` with a funded wallet. Without a usable wallet (the key unset or not a valid private key, or a failed start-up check), they stay listed, their descriptions start with what is missing, and no `_next` or `_related` hint offers them. Blockchain dependencies (web3, eth-account) are included in the default install.
 
 #### Contract versions
 
@@ -534,7 +534,7 @@ Check whether a data hash (the SHA-256 of the data) is registered on the blockch
 ```
 
 #### `get_provenance` *(on by default; `CHAIN_ENABLED=false` turns it off)*
-Retrieve the full on-chain provenance record for a data hash (the SHA-256 of the data). Returns owner, registration timestamp, data type, status, transformations, and accessors. A record that an older workflow or the Swarm Provenance CLI anchored with a Swarm reference as its key can be checked by passing that Swarm reference. Read-only — no gas or wallet key required.
+Retrieve the full on-chain provenance record for a data hash (the SHA-256 of the data). Returns owner, registration timestamp, data type, the on-chain record status, the Swarm reference, transformations, and accessors. The status (for example `Status: ACTIVE (on-chain record status)`) does not say whether the data can be downloaded: only `download_data` checks that. The Swarm reference line shows the reference, `Swarm reference: none recorded`, or `Swarm reference: not supported by this contract version`, and `download_data` is offered as the next step only when a reference exists. `verify_hash` and `get_provenance_chain` show the same status and Swarm reference lines. A record that an older workflow or the Swarm Provenance CLI anchored with a Swarm reference as its key can be checked by passing that Swarm reference. Read-only — no gas or wallet key required.
 
 **Parameters:**
 - `data_hash` (string, required): The data hash to look up: the SHA-256 of the data, 64 hex characters. `swarm_hash`, its old name, is deprecated but still accepted

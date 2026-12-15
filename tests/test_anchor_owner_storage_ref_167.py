@@ -16,6 +16,37 @@ from tests.test_tool_execution import call_tool_directly
 
 GOLDEN_FILE = Path(__file__).parent / "fixtures" / "anchor_hash_golden_167.json"
 
+# #315 changed these strings in the anchor_hash output on purpose (old ->
+# new). The golden file keeps the base capture; the comparison applies this
+# map to it and stays strict otherwise.
+GOLDEN_TERM_CHANGES_315 = [
+    ("⛓️  Hash anchored on-chain\n", "⛓️  Data hash anchored on-chain\n"),
+    (
+        "Hash already registered on-chain by a different owner\n",
+        "Data hash already registered on-chain by a different owner\n",
+    ),
+    (
+        "⛓️  Hash already registered on-chain\n",
+        "⛓️  Data hash already registered on-chain\n",
+    ),
+    ("\n   Storage Ref: ", "\n   Swarm reference: "),
+    (
+        "owner-only tools for this hash fail for the expected owner. To anchor "
+        "a record you own, change the content, upload it again, and anchor the "
+        "new hash.",
+        "owner-only tools for this data hash fail for the expected owner. To "
+        "anchor a record you own, change the content, upload it again, and "
+        "anchor the new data hash.",
+    ),
+]
+
+
+def _golden_315(entry):
+    text = entry["text"]
+    for old, new in GOLDEN_TERM_CHANGES_315:
+        text = text.replace(old, new)
+    return {**entry, "text": text}
+
 WALLET = "0x1234567890abcdef1234567890abcdef12345678"
 OWNER = "0xabcdefabcdefabcdefabcdefabcdefabcdefabcd"
 OTHER = "0x9999999999999999999999999999999999999999"
@@ -178,7 +209,9 @@ class TestGoldenOutputs:
         golden = json.loads(GOLDEN_FILE.read_text())
         arguments, configure = _golden_cases()[name]
         actual, _ = await _run(arguments, configure)
-        assert actual == golden[name]
+        # #315: the old headlines and "Storage Ref:" label, see
+        # GOLDEN_TERM_CHANGES_315.
+        assert actual == _golden_315(golden[name])
 
     def test_every_case_has_a_golden(self):
         golden = json.loads(GOLDEN_FILE.read_text())
@@ -210,7 +243,8 @@ class TestOwnerWithStorageRef:
         client.anchor_for.assert_called_once_with(HASH, OWNER, "swarm-provenance", REF)
         client.anchor.assert_not_called()
         assert f"   Owner: {OWNER}\n" in text
-        assert f"   Storage Ref: {REF}\n" in text
+        # #315: old label "   Storage Ref: "
+        assert f"   Swarm reference: {REF}\n" in text
         assert "cannot be combined" not in text
 
     async def test_combined_call_normalises_the_ref(self):
@@ -332,7 +366,8 @@ class TestAlreadyRegisteredWithStorageRef:
 
         result, text, _ = await _call(arguments, configure)
         assert not result.isError, text
-        assert "Hash already registered on-chain" in text
+        # #315: old headline "Hash already registered on-chain"
+        assert "Data hash already registered on-chain" in text
 
     @pytest.mark.parametrize("existing", [None, REF2])
     @pytest.mark.parametrize(
@@ -354,9 +389,11 @@ class TestAlreadyRegisteredWithStorageRef:
 
         result, text, _ = await _call(arguments, configure)
         assert result.isError
-        assert "storage reference was not linked" in text
-        assert f"Requested storage ref: {REF}" in text
-        assert f"Existing storage ref: {existing or 'none'}" in text
+        # #315: old "storage reference was not linked", "Requested storage
+        # ref:" and "Existing storage ref:"
+        assert "Swarm reference was not linked" in text
+        assert f"Requested Swarm reference: {REF}" in text
+        assert f"Existing Swarm reference: {existing or 'none'}" in text
         assert "get_provenance" in text
 
     @pytest.mark.parametrize(
@@ -377,7 +414,8 @@ class TestAlreadyRegisteredWithStorageRef:
             {"swarm_hash": HASH, "storage_ref": REF}, configure
         )
         assert result.isError
-        line = next(x for x in text.splitlines() if "Existing storage ref:" in x)
+        # #315: old label "Existing storage ref:"
+        line = next(x for x in text.splitlines() if "Existing Swarm reference:" in x)
         assert len(line) < 140
         assert "‮" not in text
         assert "\nNext: purchase_stamp" not in text
@@ -591,7 +629,8 @@ class TestCombinedSameRefShowsTheLink:
             {"swarm_hash": HASH, "owner": OWNER, "storage_ref": REF}, configure
         )
         assert not result.isError, text
-        assert f"   Storage Ref: {REF}\n" in text
+        # #315: old label "   Storage Ref: "
+        assert f"   Swarm reference: {REF}\n" in text
 
     async def test_ref_given_with_0x_is_printed_without_it(self):
         # Only a 64-hex record value can match; the cleaned request is printed.
@@ -602,7 +641,8 @@ class TestCombinedSameRefShowsTheLink:
             {"swarm_hash": HASH, "owner": OWNER, "storage_ref": "0x" + REF},
             configure,
         )
-        assert f"   Storage Ref: {REF}\n" in text
+        # #315: old label "   Storage Ref: "
+        assert f"   Swarm reference: {REF}\n" in text
 
 
 class TestTrailingNewline:
@@ -661,9 +701,10 @@ class TestDifferentRefNextStep:
             c.anchor.side_effect = _registered(WALLET, storage_ref=REF2)
 
         _, text, _ = await _call({"swarm_hash": HASH, "storage_ref": REF}, configure)
+        # #315: old "... and anchor the new hash."
         assert (
             "To link a different reference, change the content, upload it "
-            "again, and anchor the new hash." in text
+            "again, and anchor the new data hash." in text
         )
 
 
@@ -700,7 +741,9 @@ class TestStorageRefWorkflowTexts:
 
         assert "with storage_ref = Swarm reference)" not in MCP_INSTRUCTIONS
         block = MCP_INSTRUCTIONS.split(
-            "CHAIN WORKFLOW — store with storage reference linking:"
+            # #315: old header "CHAIN WORKFLOW — store with storage reference
+            # linking:"
+            "CHAIN WORKFLOW — store and link the Swarm reference:"
         )[1].split("\n\n")[0]
         assert "SHA-256" in block
         assert "must differ" in block

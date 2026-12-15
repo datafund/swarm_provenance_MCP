@@ -57,6 +57,16 @@ jobs:
           fi
           echo "${GITHUB_REF_NAME} ($commit) is on main"
 
+      # uv.lock holds the versions CI tested and the Docker image installs.
+      # A release from a commit whose uv.lock does not match pyproject.toml
+      # stops here. The wheel itself still declares the version ranges.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.14"
+
+      - name: Check that uv.lock matches pyproject.toml
+        run: uv lock --check
+
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -145,9 +155,10 @@ jobs:
           print(f"server.json names {version} everywhere")
           PY
 
-      # docker-publish.yml builds the image from the same tag at the same
-      # time, and PyPI can take a moment to list a new upload. The registry
-      # rejects a package it cannot find, so wait for both (up to 30 minutes).
+      # docker-publish.yml pushes the image for the same tag once its job is
+      # approved in the `ghcr` environment, and PyPI can take a moment to list
+      # a new upload. The registry rejects a package it cannot find, so wait
+      # for both (up to 30 minutes).
       - name: Wait until the PyPI release and the Docker image exist
         run: |
           set -euo pipefail

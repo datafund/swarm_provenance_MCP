@@ -2734,9 +2734,12 @@ class TestVerifyHash:
         assert "_next: anchor_hash" in text
 
     async def test_verify_registered_hints(self, server):
-        """Registered hash should suggest download_data next."""
+        """Registered hash with a Swarm reference should suggest download_data
+        next (#338: only with a reference)."""
         mock_client = MagicMock()
-        mock_client.get.return_value = self._mock_record()
+        record = self._mock_record()
+        record.storage_ref = "c" * 64
+        mock_client.get.return_value = record
 
         with (
             patch("swarm_provenance_mcp.server.CHAIN_AVAILABLE", True),
@@ -2915,8 +2918,8 @@ class TestVerifyHash:
         assert not result.isError
         text = result.content[0].text
         assert "IS registered" in text
-        assert "Storage Ref" in text
-        assert storage_ref_hex in text
+        # #338: the label was "Storage Ref".
+        assert f"Swarm reference: {storage_ref_hex}" in text
 
     async def test_verify_invalid_hash(self, server):
         """Invalid hash format should return validation error."""
@@ -3313,8 +3316,8 @@ class TestGetProvenance:
         assert not result.isError
         text = result.content[0].text
         assert "Provenance Record" in text
-        assert "Storage Ref" in text
-        assert storage_ref_hex in text
+        # #338: the label was "Storage Ref".
+        assert f"Swarm reference: {storage_ref_hex}" in text
 
     async def test_get_provenance_no_wallet_not_registered(self, server):
         """get_provenance without wallet should handle unregistered hash."""
@@ -3437,9 +3440,12 @@ class TestGetProvenance:
         assert "retryable: false" in text
 
     async def test_get_provenance_hints(self, server):
-        """Success response should include correct hints."""
+        """Success response should include correct hints (#338: download_data
+        only for a record with a Swarm reference)."""
         mock_client = MagicMock()
-        mock_client.get.return_value = self._mock_record()
+        record = self._mock_record()
+        record.storage_ref = "c" * 64
+        mock_client.get.return_value = record
 
         with (
             patch("swarm_provenance_mcp.server.CHAIN_AVAILABLE", True),
@@ -5771,7 +5777,8 @@ class TestProvenanceChainWorkflowPrompt:
 
         assert "record_transform" in text
         assert "Anonymized PII" in text
-        assert "Do NOT call anchor_hash on the new hash" in text
+        # #315: old "Do NOT call anchor_hash on the new hash"
+        assert "Do NOT call anchor_hash on the new data hash" in text
         assert "get_provenance_chain" in text
 
     async def test_chain_workflow_prompt_has_arguments(self, server):
@@ -6560,13 +6567,14 @@ class TestAnchorHashWithStorageRef:
         assert not result.isError
         text = result.content[0].text
         assert TEST_STORAGE_REF in text
-        assert "Storage Ref" in text
+        # #315: old label "Storage Ref"
+        assert "Swarm reference" in text
         mock_client.anchor.assert_called_once_with(
             TEST_REFERENCE, "swarm-provenance", TEST_STORAGE_REF
         )
 
     async def test_anchor_without_storage_ref(self, server):
-        """anchor_hash without storage_ref should not show Storage Ref line."""
+        """anchor_hash without storage_ref shows no Swarm reference line."""
         mock_client = MagicMock()
         mock_client.anchor.return_value = self._mock_anchor_result(storage_ref=None)
         mock_client.balance.return_value = self._mock_wallet_info()
@@ -6583,7 +6591,9 @@ class TestAnchorHashWithStorageRef:
 
         assert not result.isError
         text = result.content[0].text
+        # #315: old label "Storage Ref"; neither label appears
         assert "Storage Ref" not in text
+        assert "Swarm reference" not in text
         mock_client.anchor.assert_called_once_with(
             TEST_REFERENCE, "swarm-provenance", None
         )
@@ -6614,7 +6624,8 @@ class TestAnchorHashWithStorageRef:
 
         assert not result.isError
         text = result.content[0].text
-        assert f"Storage Ref: {TEST_STORAGE_REF}" in text
+        # #315: old label "Storage Ref:"
+        assert f"Swarm reference: {TEST_STORAGE_REF}" in text
         assert f"Owner: {delegate_owner}" in text
         mock_client.anchor_for.assert_called_once_with(
             TEST_REFERENCE, delegate_owner, "swarm-provenance", TEST_STORAGE_REF
@@ -6670,7 +6681,8 @@ class TestSetStorageRef:
 
         assert not result.isError
         text = result.content[0].text
-        assert "Storage reference linked" in text
+        # #315: old headline "Storage reference linked"
+        assert "Swarm reference linked" in text
         assert TEST_REFERENCE in text
         assert TEST_STORAGE_REF in text
         assert "55,000" in text
@@ -6963,11 +6975,12 @@ class TestGetProvenanceShowsStorageRef:
 
         assert not result.isError
         text = result.content[0].text
-        assert "Storage Ref" in text
-        assert TEST_STORAGE_REF in text
+        # #338: the label was "Storage Ref".
+        assert f"Swarm reference: {TEST_STORAGE_REF}" in text
 
     async def test_get_provenance_hides_storage_ref_when_none(self, server):
-        """get_provenance should NOT show Storage Ref line when not set."""
+        """get_provenance says no Swarm reference is recorded when not set
+        (#338: before, it printed no line)."""
         mock_client = MagicMock()
         mock_client.get.return_value = self._mock_record(storage_ref=None)
 
@@ -6984,6 +6997,7 @@ class TestGetProvenanceShowsStorageRef:
         assert not result.isError
         text = result.content[0].text
         assert "Storage Ref" not in text
+        assert "   Swarm reference: none recorded\n" in text
 
     async def test_verify_hash_shows_storage_ref(self, server):
         """verify_hash should display storage_ref when set."""
@@ -7002,8 +7016,8 @@ class TestGetProvenanceShowsStorageRef:
 
         assert not result.isError
         text = result.content[0].text
-        assert "Storage Ref" in text
-        assert TEST_STORAGE_REF in text
+        # #338: the label was "Storage Ref".
+        assert f"Swarm reference: {TEST_STORAGE_REF}" in text
 
 
 class TestLocalhostChainPreset:
@@ -7579,7 +7593,9 @@ class TestVerifyHashExpectedOwner:
         result = await self._verify(server, mock_client, {"swarm_hash": TEST_REFERENCE})
 
         lines = _lines(result.content[0].text)
-        assert [l for l in lines if l.startswith("_next:")] == ["_next: download_data"]
+        # #338: no Swarm reference, so get_provenance instead of download_data.
+        nxt = [ln for ln in lines if ln.startswith("_next:")]
+        assert nxt == ["_next: get_provenance"]
 
     @pytest.mark.parametrize("timestamp", [10**20, -1, True, "x", float("inf")])
     async def test_hostile_timestamp_does_not_raise(self, server, timestamp):
@@ -7635,9 +7651,10 @@ async def test_anchor_hash_description_describes_owner_check():
         result = await handler(ListToolsRequest(method="tools/list"))
     inner = result.root if hasattr(result, "root") else result
     description = next(t for t in inner.tools if t.name == "anchor_hash").description
+    # #315: old "If the hash is already registered to the expected owner"
     assert (
-        "If the hash is already registered to the expected owner (owner, or the "
-        "wallet), it returns the existing record without error. If another "
-        "address owns it, the result is an error."
+        "If the data hash is already registered to the expected owner (owner, "
+        "or the wallet), it returns the existing record without error. If "
+        "another address owns it, the result is an error."
     ) in description
     assert "If the hash is already registered, returns" not in description

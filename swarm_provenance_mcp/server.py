@@ -180,6 +180,10 @@ CHAIN_AVAILABLE = False
 # Why writes are disabled although a wallet is configured (e.g. no contract
 # code at the configured address). Reported by the write tools.
 _chain_init_error: Optional[str] = None
+# The exception from a failed wallet ChainClient build in full mode (a key is
+# set, the build raised, nothing retries it). Printed only through
+# _client_build_error_text (#338).
+_chain_client_build_error: Optional[BaseException] = None
 
 # How to fix the cause in _chain_init_error, for the write tools' errors.
 CONTRACT_FIX = (
@@ -210,6 +214,57 @@ def _wallet_key_is_invalid(key: Optional[str]) -> bool:
     except ChainConfigurationError:
         return True
     return False
+
+
+def _is_wallet_build_error(error: Any) -> bool:
+    """Whether a failed wallet ChainClient build came from loading the
+    wallet: a ChainConfigurationError (not a chain id mismatch) whose text
+    names the wallet or the private key. Any other error is an RPC or chain
+    error (#338)."""
+    try:
+        from .chain.exceptions import ChainConfigurationError, ChainIdMismatchError
+    except ImportError:
+        return False
+    if not isinstance(error, ChainConfigurationError) or isinstance(
+        error, ChainIdMismatchError
+    ):
+        return False
+    try:
+        text = str(error).lower()
+    except Exception:
+        return False
+    return "private key" in text or "wallet" in text
+
+
+def _log_client_build_failure(error: BaseException) -> None:
+    """Start-up log line for a failed wallet ChainClient build in full mode.
+
+    With a key set, writes are unavailable, as health_check says. A wallet
+    error is logged without its text, which can quote the key. Without a
+    key the lines are as before #338.
+    """
+    if settings.provenance_wallet_key:
+        if _is_wallet_build_error(error):
+            logger.error(
+                "Chain writes unavailable: the wallet could not be loaded from "
+                "PROVENANCE_WALLET_KEY at start-up (%s)",
+                type(error).__name__,
+            )
+        else:
+            logger.warning(
+                "Chain writes unavailable: the write client could not be "
+                "created at start-up: %s",
+                _rpc_log_text(error),
+            )
+        return
+    err_msg = str(error).lower()
+    if "wallet" in err_msg or "private key" in err_msg:
+        logger.info(
+            "Chain: enabled (%s) — read-only mode (no wallet configured)",
+            settings.chain_name,
+        )
+    else:
+        logger.warning("Chain client init failed: %s", _rpc_log_text(error))
 
 
 def _parse_rpc_fallbacks():
@@ -432,14 +487,8 @@ elif _chain_mode() == "full":
         # chain_client stays None but CHAIN_AVAILABLE remains True —
         # read-only tools (verify_hash, get_provenance, etc.) work
         # without a wallet via _chain_reader().
-        err_msg = str(e).lower()
-        if "wallet" in err_msg or "private key" in err_msg:
-            logger.info(
-                "Chain: enabled (%s) — read-only mode (no wallet configured)",
-                settings.chain_name,
-            )
-        else:
-            logger.warning("Chain client init failed: %s", _rpc_log_text(e))
+        _chain_client_build_error = e
+        _log_client_build_failure(e)
 
 
 def _load_skills_content() -> str:
@@ -591,24 +640,34 @@ The read-only chain tools (chain_health, verify_hash, get_provenance,
 get_provenance_chain, lookup_by_storage_ref) are on by default: they need no wallet
 and no gas. CHAIN_ENABLED=false turns them off. chain_balance and the write tools
 (anchor_hash, record_transform, record_merge_transform, set_storage_ref) need
-CHAIN_ENABLED=true and PROVENANCE_WALLET_KEY.
+CHAIN_ENABLED=true and PROVENANCE_WALLET_KEY. With CHAIN_ENABLED=true and no
+usable wallet they stay listed, their descriptions say why they cannot work, and
+no _next or _related hint offers them.
+A record's Status (ACTIVE, RESTRICTED, DELETED) is the on-chain record status
+only. It does not say whether the data can be downloaded: only download_data
+checks that. get_provenance, verify_hash and get_provenance_chain show the
+linked Swarm reference on its own line ("Swarm reference: none recorded" when
+the record has none), and offer download_data only when one exists.
 The write tools register data hashes in the DataProvenance smart contract
 __CHAIN_NETWORK__, creating an immutable on-chain record.
 - chain_health — test RPC connectivity (no wallet needed)
 - chain_balance — check wallet ETH balance with funding guidance when low
 - anchor_hash — register a data hash on-chain, optionally with a storage_ref (the Swarm reference) for bidirectional lookup (costs gas, requires funded wallet)
 - verify_hash — check if a data hash is registered on-chain (read-only, no gas)
-- get_provenance — retrieve full provenance record: owner, timestamp, data type, status, storage ref, transformations, accessors (read-only)
-- record_transform — record data transformation linking original to new hash, creating lineage (costs gas; optionally restricts original)
-- get_provenance_chain — follow transformation lineage for a hash, building a tree of how data evolved (read-only)
+- get_provenance — retrieve full provenance record: owner, timestamp, data type,
+  status, Swarm reference (storage_ref), transformations, accessors (read-only)
+- record_transform — record data transformation linking the original data hash to
+  the new one, creating lineage (costs gas; optionally restricts original)
+- get_provenance_chain — follow transformation lineage for a data hash, building a tree
+  of how data evolved (read-only)
 - set_storage_ref — attach a Swarm reference to an existing on-chain record (set-once, owner-only, costs gas)
 - lookup_by_storage_ref — reverse lookup: find the provenance record by its Swarm reference (read-only, no gas)
 The health_check tool reports chain status alongside gateway status.
 
 PROVENANCE RULES (critical):
 1. record_transform REGISTERS the new_hash on-chain automatically. NEVER call anchor_hash
-   on a hash that will be the new_hash in record_transform — this creates a duplicate
-   instead of a proper transformation link.
+   on a data hash that will be the new_hash in record_transform — this creates a
+   duplicate instead of a proper transformation link.
 2. The original_hash MUST be anchored before calling record_transform.
 3. Only the data owner (or authorized delegate) can record transformations.
 4. Stamps (BZZ) pay for Swarm storage; chain anchoring costs ETH gas — separate systems.
@@ -623,7 +682,7 @@ user's approval) → verify_hash
 The data hash is the SHA-256 of the data, the Swarm reference is what upload_data
 returned.
 
-CHAIN WORKFLOW — store with storage reference linking:
+CHAIN WORKFLOW — store and link the Swarm reference:
 health_check → list_stamps (use a "Usable" stamp if there is one) → purchase_stamp
 (only if none is usable, after the user's approval) → upload_data
 → anchor_hash(data_hash=<data hash>, storage_ref=<Swarm reference>; after the
@@ -717,6 +776,18 @@ def _owner_matches(record_owner: Any, expected: Any) -> bool:
     )
 
 
+# Not-found answers of verify_hash, get_provenance and get_provenance_chain
+# (#315): records anchored with Swarm Provenance CLI 0.14.0 or earlier (its
+# help called the key a "Swarm reference hash"), or an older workflow, may use
+# the Swarm reference as the record key.
+NOT_FOUND_KEY_HINT = (
+    "\n\n   A record anchored with Swarm Provenance CLI 0.14.0 or earlier, or "
+    "an older workflow, may be keyed by its Swarm reference: pass that "
+    "reference as data_hash.\n   lookup_by_storage_ref finds a record whose "
+    "storage_ref holds the value you pass."
+)
+
+
 def _format_chain_timestamp(value: Any) -> str:
     """A chain-supplied Unix timestamp as a UTC date, or "unknown" when it is
     not a positive integer in the printable range."""
@@ -782,19 +853,19 @@ def _clean_gateway_batch_id(value: Any) -> Optional[str]:
 
 
 def validate_and_clean_reference_hash(reference: str) -> str:
-    """Validate and clean reference hash, removing 0x prefix if present.
+    """Validate and clean a data hash or Swarm reference, removing a 0x prefix.
 
     Args:
-        reference: The reference hash to validate
+        reference: The data hash or Swarm reference to validate
 
     Returns:
-        Cleaned reference hash without 0x prefix
+        The value without 0x prefix
 
     Raises:
-        ValueError: If reference hash format is invalid
+        ValueError: If the format is invalid
     """
     if not reference:
-        raise ValueError("Reference hash cannot be empty")
+        raise ValueError("Expected a data hash or Swarm reference, got an empty value")
 
     # Remove 0x prefix if present
     if reference.startswith("0x") or reference.startswith("0X"):
@@ -995,14 +1066,29 @@ def _suggest_tool_name(name: str) -> str:
     return msg
 
 
+def _writes_offered() -> bool:
+    """Whether hints may offer chain_balance and the write tools.
+
+    True only in full mode with a wallet client that passed the start-up
+    checks. Without one (no key, an invalid key, a failed contract check or
+    a failed client build) writes cannot work, so read answers do not
+    suggest them. _recheck_write_contract sets chain_client when a held-back
+    client passes the contract check later, and hints follow it (#338).
+    """
+    return _chain_mode() == "full" and chain_client is not None
+
+
 def _format_hints(next_tool: str, related: List[str]) -> str:
     """Format _next and _related hints for appending to tool responses.
 
     With CHAIN_ENABLED unset, chain_balance and the write tools are not
-    listed: hints never name them, and a _next that would is health_check,
-    which says how to turn them on.
+    listed; with CHAIN_ENABLED=true and no usable wallet client they are
+    listed but cannot work (#338). In both cases hints never name them, and
+    a _next that would is health_check, which says why.
     """
-    if _chain_mode() == "read":
+    if _chain_mode() == "read" or (
+        _chain_mode() == "full" and not _writes_offered()
+    ):
         hidden = set(SPENDING_CHAIN_TOOLS) | {"chain_balance"}
         if next_tool in hidden:
             next_tool = "health_check"
@@ -1016,6 +1102,52 @@ def _format_hints(next_tool: str, related: List[str]) -> str:
 def _writes_disabled_text() -> str:
     """Why write tools are disabled although a wallet is configured."""
     return f"Chain writes are disabled: {_chain_init_error}\n{_chain_init_fix}"
+
+
+WRITE_CLIENT_BUILD_FAILED_TEXT = (
+    "PROVENANCE_WALLET_KEY is set, but the write client could not be created "
+    "at start-up, so chain writes are unavailable. Read-only chain tools "
+    "still work. Check CHAIN_RPC_URL, CHAIN_RPC_URLS and CHAIN_NAME, then "
+    "restart the server."
+)
+WRITE_CLIENT_BUILD_FAILED_RECOMMENDATION = (
+    "Chain writes unavailable: the write client could not be created at "
+    "start-up. Check the chain settings, then restart the server"
+)
+# The same state when loading the wallet from the key failed.
+WRITE_CLIENT_WALLET_FAILED_TEXT = (
+    "PROVENANCE_WALLET_KEY is set, but the wallet could not be loaded from "
+    "it at start-up, so chain writes are unavailable. Read-only chain tools "
+    "still work. Check PROVENANCE_WALLET_KEY, or remove it for read-only "
+    "mode, then restart the server."
+)
+WRITE_CLIENT_WALLET_FAILED_RECOMMENDATION = (
+    "Chain writes unavailable: the wallet could not be loaded from "
+    "PROVENANCE_WALLET_KEY at start-up. Check the key, or remove it for "
+    "read-only mode, then restart the server"
+)
+
+
+def _client_build_error_text() -> str:
+    """The stored write client build error for a tool result, or "".
+
+    RPC URLs are masked and the text is one capped line (_exc_text). If the
+    exception text contains the wallet key, only the exception class name is
+    shown.
+    """
+    error = _chain_client_build_error
+    if error is None:
+        return ""
+    key = (settings.provenance_wallet_key or "").strip().lower()
+    if key.startswith("0x"):
+        key = key[2:]
+    try:
+        raw = str(error).lower()
+    except Exception:
+        raw = ""
+    if key and key in raw:
+        return type(error).__name__
+    return _exc_text(error)
 
 
 def _writes_disabled_recommendation() -> str:
@@ -2211,6 +2343,35 @@ SPENDING_CHAIN_TOOLS = (
     "set_storage_ref",
 )
 
+# Chain tools that need the wallet client: listed in full mode only.
+WALLET_CHAIN_TOOLS = SPENDING_CHAIN_TOOLS + ("chain_balance",)
+
+# Description prefixes for WALLET_CHAIN_TOOLS in full mode when no usable
+# wallet client exists (#338).
+WALLET_KEY_UNSET_TEXT = (
+    "Not usable on this server now: PROVENANCE_WALLET_KEY is not set. Set "
+    "it in the server's env file, then restart the server."
+)
+WALLET_KEY_INVALID_TOOL_TEXT = (
+    "Not usable on this server now: PROVENANCE_WALLET_KEY is set but is not "
+    "a valid private key. Fix it in the server's env file, then restart the "
+    "server."
+)
+WRITES_UNAVAILABLE_TEXT = (
+    "Not usable on this server now: chain writes are unavailable. Call "
+    "health_check for the chain status."
+)
+
+
+def _writes_unavailable_description() -> str:
+    """The description prefix for WALLET_CHAIN_TOOLS without a usable wallet
+    client: what is missing in the key cases, a neutral sentence otherwise."""
+    if not settings.provenance_wallet_key:
+        return WALLET_KEY_UNSET_TEXT
+    if _chain_init_fix == WALLET_KEY_INVALID_FIX:
+        return WALLET_KEY_INVALID_TOOL_TEXT
+    return WRITES_UNAVAILABLE_TEXT
+
 CONFIRM_PROPERTY = {
     "type": "boolean",
     "description": (
@@ -2612,7 +2773,7 @@ def create_server() -> Server:
                             "reference>). "
                             + _NOTARY_DATA_HASH
                             + " Costs gas — requires a funded "
-                            "wallet (check with chain_balance). If the hash is "
+                            "wallet (check with chain_balance). If the data hash is "
                             "already registered to the expected owner (owner, or the "
                             "wallet), it returns the existing record without error. "
                             "If another address owns it, the result is an error. With "
@@ -2620,8 +2781,9 @@ def create_server() -> Server:
                             "is a success only when it already links the same "
                             "storage_ref; "
                             "otherwise the result is an error. owner and storage_ref "
-                            "can be combined. Do not use this on hashes that will be "
-                            "the new_hash in record_transform — record_transform "
+                            "can be combined. Do not use this on data hashes that "
+                            "will be the new_hash in record_transform — "
+                            "record_transform "
                             "auto-registers them."
                         ),
                         inputSchema={
@@ -2684,7 +2846,22 @@ def create_server() -> Server:
                     ),
                     Tool(
                         name="verify_hash",
-                        description="Check whether a data hash (the SHA-256 of the data) is registered on the blockchain. Returns verified status with basic provenance info (owner, timestamp, data type) if found. Pass expected_owner to fail when the record belongs to another address. A record that an older workflow or the Swarm Provenance CLI anchored with a Swarm reference as its key can be checked by passing that Swarm reference. Read-only — no gas or wallet key required.",
+                        description=(
+                            "Check whether a data hash (the SHA-256 of the data) is "
+                            "registered on the blockchain. Returns verified status "
+                            "with basic provenance info (owner, timestamp, data type,"
+                            " the on-chain record status and a Swarm reference line: "
+                            "the reference, none recorded, or not supported by this "
+                            "contract version) if found. The status is the contract's"
+                            " record status, not a check that the data can be "
+                            "downloaded: only download_data checks that, and it is "
+                            "offered only when a Swarm reference is recorded. Pass "
+                            "expected_owner to fail when the record belongs to "
+                            "another address. A record that an older workflow or the "
+                            "Swarm Provenance CLI anchored with a Swarm reference as "
+                            "its key can be checked by passing that Swarm reference. "
+                            "Read-only — no gas or wallet key required."
+                        ),
                         inputSchema={
                             "type": "object",
                             "properties": {
@@ -2699,7 +2876,13 @@ def create_server() -> Server:
                                 },
                                 "expected_owner": {
                                     "type": "string",
-                                    "description": "Optional Ethereum address the record must belong to. If the hash is registered to a different owner, the result is an error that shows both addresses.",
+                                    "description": (
+                                        "Optional Ethereum address the record "
+                                        "must belong to. If the data hash is "
+                                        "registered to a different owner, the "
+                                        "result is an error that shows both "
+                                        "addresses."
+                                    ),
                                     "pattern": "^0x[a-fA-F0-9]{40}$",
                                 },
                                 "swarm_hash": dict(DEPRECATED_DATA_HASH_PROPERTY),
@@ -2709,7 +2892,21 @@ def create_server() -> Server:
                     ),
                     Tool(
                         name="get_provenance",
-                        description="Retrieve the full on-chain provenance record for a data hash (the SHA-256 of the data). Returns owner, registration timestamp, data type, status, transformations, and accessors. A record that an older workflow or the Swarm Provenance CLI anchored with a Swarm reference as its key can be checked by passing that Swarm reference. Read-only — no gas or wallet key required.",
+                        description=(
+                            "Retrieve the full on-chain provenance record for a data "
+                            "hash (the SHA-256 of the data). Returns owner, "
+                            "registration timestamp, data type, the on-chain record "
+                            "status, a Swarm reference line (the reference, none "
+                            "recorded, or not supported by this contract version), "
+                            "transformations, and accessors. The status is the "
+                            "contract's record status, not a check that the data can "
+                            "be downloaded: only download_data checks that, and it is"
+                            " offered only when a Swarm reference is recorded. A "
+                            "record that an older workflow or the Swarm Provenance "
+                            "CLI anchored with a Swarm reference as its key can be "
+                            "checked by passing that Swarm reference. Read-only — no "
+                            "gas or wallet key required."
+                        ),
                         inputSchema={
                             "type": "object",
                             "properties": {
@@ -2729,7 +2926,15 @@ def create_server() -> Server:
                     ),
                     Tool(
                         name="record_transform",
-                        description="Record a data transformation on-chain, linking the original data to its transformed version. Creates a verifiable lineage trail. The original hash must already be anchored. The new_hash must NOT be previously anchored — record_transform registers it automatically. Optionally restricts access to the original data after transformation. Costs gas.",
+                        description=(
+                            "Record a data transformation on-chain, linking the "
+                            "original data to its transformed version. Creates a "
+                            "verifiable lineage trail. The original data hash must "
+                            "already be anchored. The new_hash must NOT be previously"
+                            " anchored — record_transform registers it automatically."
+                            " Optionally restricts access to the original data after "
+                            "transformation. Costs gas."
+                        ),
                         inputSchema={
                             "type": "object",
                             "properties": {
@@ -2759,7 +2964,14 @@ def create_server() -> Server:
                     ),
                     Tool(
                         name="record_merge_transform",
-                        description="Record an N-to-1 merge transformation on-chain, linking multiple source data hashes to a single merged result. All source hashes must be already anchored. The new_hash must NOT be previously anchored — record_merge_transform registers it automatically. Costs gas. Requires contract v2 or later.",
+                        description=(
+                            "Record an N-to-1 merge transformation on-chain, linking "
+                            "multiple source data hashes to a single merged result. "
+                            "All source data hashes must be already anchored. The "
+                            "new_hash must NOT be previously anchored — "
+                            "record_merge_transform registers it automatically. Costs"
+                            " gas. Requires contract v2 or later."
+                        ),
                         inputSchema={
                             "type": "object",
                             "properties": {
@@ -2799,7 +3011,24 @@ def create_server() -> Server:
                     ),
                     Tool(
                         name="get_provenance_chain",
-                        description="Follow the transformation lineage for a data hash (the SHA-256 of the data). Walks both directions — from any node it finds parents (originals) and children (derived versions). Can be called on a leaf, middle, or root hash. Each node lists its parent hashes, and each edge is shown as 'parent_hash -> child_hash'. If a node could not be read, max_depth stopped the walk, or the event index could not be built (links then come from per-node queries that cover only recent blocks and no merges), the output starts with an INCOMPLETE banner that names those hashes, gives the reason and ends with a Retry line. A record that an older workflow or the Swarm Provenance CLI anchored with a Swarm reference as its key can be checked by passing that Swarm reference. Read-only, no gas or wallet key required.",
+                        description=(
+                            "Follow the transformation lineage for a data hash (the "
+                            "SHA-256 of the data). Walks both directions — from any "
+                            "node it finds parents (originals) and children (derived "
+                            "versions). Can be called on the data hash of a leaf, "
+                            "middle, or root node. Each node lists its parent data "
+                            "hashes, and each edge is shown as 'parent_hash -> "
+                            "child_hash'. If a node could not be read, max_depth "
+                            "stopped the walk, or the event index could not be built "
+                            "(links then come from per-node queries that cover only "
+                            "recent blocks and no merges), the output starts with an "
+                            "INCOMPLETE banner that names those data hashes, gives "
+                            "the reason and ends with a Retry line. A record that an "
+                            "older workflow or the Swarm Provenance CLI anchored with"
+                            " a Swarm reference as its key can be checked by passing "
+                            "that Swarm reference. Read-only, no gas or wallet key "
+                            "required."
+                        ),
                         inputSchema={
                             "type": "object",
                             "properties": {
@@ -2863,6 +3092,11 @@ def create_server() -> Server:
             )
             if mode == "read":
                 chain_tools = [t for t in chain_tools if t.name in READ_CHAIN_TOOLS]
+            elif not _writes_offered():
+                prefix = _writes_unavailable_description()
+                for t in chain_tools:
+                    if t.name in WALLET_CHAIN_TOOLS:
+                        t.description = prefix + " " + t.description
             tools.extend(chain_tools)
 
         for tool in tools:
@@ -3157,7 +3391,7 @@ def create_server() -> Server:
                     f"\n\nNow record a transformation ({transform_desc}):\n"
                     f"9. Call upload_data with the transformed data, save its "
                     f"Swarm reference, and take its data hash as in step 6\n"
-                    f"10. CRITICAL: Do NOT call anchor_hash on the new hash. "
+                    f"10. CRITICAL: Do NOT call anchor_hash on the new data hash. "
                     f"record_transform registers it automatically.\n"
                     f"11. After the user's approval, call record_transform with "
                     f"original_hash (the data hash from step 6), new_hash (the data "
@@ -4206,6 +4440,30 @@ def _chain_status_label(labels: Dict[int, str], value: Any) -> str:
     return label if label is not None else f"UNKNOWN ({_gw(value, 20)})"
 
 
+# The record status is the contract's status field only: it says nothing
+# about whether the data can be downloaded (#338).
+CHAIN_STATUS_LABELS = {0: "ACTIVE", 1: "RESTRICTED", 2: "DELETED"}
+RECORD_STATUS_SUFFIX = " (on-chain record status)"
+
+
+def _swarm_reference_line(record: Any) -> str:
+    """The 'Swarm reference:' line of a read answer (#338): the reference,
+    'none recorded', or 'not supported by this contract version' for a
+    record layout without a storageRef field."""
+    ref = getattr(record, "storage_ref", None)
+    if ref:
+        return f"Swarm reference: {_chain_hash(ref)}"
+    if getattr(record, "storage_ref_supported", True) is False:
+        return "Swarm reference: not supported by this contract version"
+    return "Swarm reference: none recorded"
+
+
+def _has_swarm_reference(record: Any) -> bool:
+    """Whether download_data can be offered for a record: it has a Swarm
+    reference of 64 hex characters."""
+    return _is_chain_hash(getattr(record, "storage_ref", None))
+
+
 def _is_chain_hash(value: Any) -> bool:
     """Whether a chain-supplied value is a 64-character hex hash string."""
     return (
@@ -4751,6 +5009,30 @@ async def handle_health_check(arguments: Dict[str, Any]) -> CallToolResult:
                     + _writes_disabled_text().replace("\n", "\n   ")
                 )
                 recommendations.append(_writes_disabled_recommendation())
+            elif CHAIN_AVAILABLE and settings.provenance_wallet_key:
+                # A valid key is set, but the wallet ChainClient build failed
+                # at start-up and nothing retries it (#338).
+                # The advice depends on the cause: loading the wallet, or
+                # the RPC and chain settings.
+                if _is_wallet_build_error(_chain_client_build_error):
+                    advice = WRITE_CLIENT_WALLET_FAILED_TEXT
+                    recommendation = WRITE_CLIENT_WALLET_FAILED_RECOMMENDATION
+                else:
+                    advice = WRITE_CLIENT_BUILD_FAILED_TEXT
+                    recommendation = WRITE_CLIENT_BUILD_FAILED_RECOMMENDATION
+                chain_text += (
+                    f"\n\n⛓️  Chain: {settings.chain_name} (writes unavailable)"
+                    f"\n   {advice}"
+                )
+                build_error = _client_build_error_text()
+                if build_error:
+                    chain_text += f"\n   Error: {build_error}"
+                recommendations.append(recommendation)
+                try:
+                    reader = await asyncio.to_thread(_chain_reader)
+                except Exception as chain_err:
+                    reader = chain_err
+                chain_text += _chain_id_text(reader)
             elif CHAIN_AVAILABLE:
                 # Dependencies present but no wallet → read-only mode
                 chain_text += (
@@ -5305,7 +5587,7 @@ def _check_anchor_inputs(
     """Refuse anchor_hash input the contract reverts on or that registers
     something other than what was asked, before any quote or transaction.
     These are the rules of the SDK's anchor and anchorFor (#167), plus the
-    zero storage ref, which the contract accepts without linking anything.
+    zero storage_ref, which the contract accepts without linking anything.
 
     Raises:
         ValueError: With the reason, for the "Validation error" result.
@@ -5336,7 +5618,7 @@ def _check_anchor_inputs(
         if storage_ref.lower() == ZERO_HASH_HEX:
             raise ValueError(
                 "storage_ref is the zero hash, which links nothing. Omit "
-                "storage_ref or pass a real storage reference."
+                "storage_ref or pass a real Swarm reference."
             )
         if storage_ref.lower() == data_hash.lower():
             raise ValueError("storage_ref must differ from data_hash")
@@ -5419,12 +5701,12 @@ async def handle_anchor_hash(arguments: Dict[str, Any]) -> CallToolResult:
                 chain_client.anchor, clean_hash, data_type, storage_ref
             )
 
-        response_text = f"⛓️  Hash anchored on-chain\n\n"
+        response_text = "⛓️  Data hash anchored on-chain\n\n"
         response_text += f"   Data Hash: {result.swarm_hash}\n"
         response_text += f"   Data Type: {result.data_type}\n"
         response_text += f"   Owner: {result.owner}\n"
         if result.storage_ref:
-            response_text += f"   Storage Ref: {result.storage_ref}\n"
+            response_text += f"   Swarm reference: {result.storage_ref}\n"
         response_text += f"   Tx Hash: {result.tx_hash}\n"
         response_text += f"   Block: {result.block_number:,}\n"
         response_text += f"   Gas Used: {result.gas_used:,}"
@@ -5491,7 +5773,7 @@ async def handle_anchor_hash(arguments: Dict[str, Any]) -> CallToolResult:
             timestamp_str = _format_chain_timestamp(e.timestamp)
 
             if not _owner_matches(e.owner, expected_owner):
-                msg = "Hash already registered on-chain by a different owner\n\n"
+                msg = "Data hash already registered on-chain by a different owner\n\n"
                 msg += f"   Data Hash: {clean_hash}\n"
                 msg += f"   Record owner: {_chain_address(e.owner)}\n"
                 msg += f"   Expected owner: {_chain_address(expected_owner)}\n"
@@ -5499,9 +5781,10 @@ async def handle_anchor_hash(arguments: Dict[str, Any]) -> CallToolResult:
                 msg += f"   Data Type: {quote(e.data_type)}\n\n"
                 msg += (
                     "No transaction was sent. Another address owns this "
-                    "record, so owner-only tools for this hash fail for the "
-                    "expected owner. To anchor a record you own, change the "
-                    "content, upload it again, and anchor the new hash.\n\n"
+                    "record, so owner-only tools for this data hash fail for "
+                    "the expected owner. To anchor a record you own, change "
+                    "the content, upload it again, and anchor the new data "
+                    "hash.\n\n"
                 )
                 msg += QUOTED_NOTE
                 return CallToolResult(
@@ -5518,28 +5801,28 @@ async def handle_anchor_hash(arguments: Dict[str, Any]) -> CallToolResult:
 
             if storage_ref and not _same_hash(e.storage_ref, storage_ref):
                 # The record is the expected owner's, but the requested
-                # storage ref is not linked to it: reporting success would
-                # drop the storage ref without a word (#167).
+                # Swarm reference is not linked to it: reporting success would
+                # drop it without a word (#167).
                 msg = (
-                    "Hash already registered on-chain, but the storage "
+                    "Data hash already registered on-chain, but the Swarm "
                     "reference was not linked\n\n"
                 )
                 msg += f"   Data Hash: {clean_hash}\n"
                 msg += f"   Owner: {_chain_address(e.owner)}\n"
-                msg += f"   Requested storage ref: {storage_ref}\n"
+                msg += f"   Requested Swarm reference: {storage_ref}\n"
                 msg += (
-                    "   Existing storage ref: "
+                    "   Existing Swarm reference: "
                     f"{_chain_hash(e.storage_ref) if e.storage_ref else 'none'}\n"
                 )
                 msg += f"   Registered: {timestamp_str}\n"
                 msg += f"   Data Type: {quote(e.data_type)}\n\n"
                 msg += (
                     "No transaction was sent. Only the record owner can set "
-                    "a storage reference, and only once. If the record has "
+                    "a Swarm reference, and only once. If the record has "
                     "none, the owner can set it with set_storage_ref. Use "
                     "get_provenance to see the record. To link a different "
                     "reference, change the content, upload it again, and "
-                    "anchor the new hash.\n\n"
+                    "anchor the new data hash.\n\n"
                 )
                 msg += QUOTED_NOTE
                 return CallToolResult(
@@ -5557,16 +5840,18 @@ async def handle_anchor_hash(arguments: Dict[str, Any]) -> CallToolResult:
             # Not isError: the hash is already on-chain with the expected
             # owner, so the agent sees the existing record and proceeds.
             # Golden constraint (#167): without owner and storage_ref together,
-            # this output must stay byte-identical to the code before #167
-            # (tests/fixtures/anchor_hash_golden_167.json). Add lines only
-            # under "if owner and storage_ref".
-            response_text = f"⛓️  Hash already registered on-chain\n\n"
+            # this output is compared with the golden captured before #167
+            # (tests/fixtures/anchor_hash_golden_167.json) after the term
+            # changes of #315 (GOLDEN_TERM_CHANGES_315 in
+            # tests/test_anchor_owner_storage_ref_167.py) are applied to it.
+            # Add lines only under "if owner and storage_ref".
+            response_text = "⛓️  Data hash already registered on-chain\n\n"
             response_text += f"   Data Hash: {clean_hash}\n"
             response_text += f"   Owner: {_chain_address(e.owner)}\n"
             if owner and storage_ref:
                 # The record links the requested ref (checked above). The
                 # no-owner output stays as it was.
-                response_text += f"   Storage Ref: {storage_ref}\n"
+                response_text += f"   Swarm reference: {storage_ref}\n"
             response_text += f"   Registered: {timestamp_str}\n"
             response_text += f"   Data Type: {quote(e.data_type)}"
             response_text += f"\n\n{QUOTED_NOTE}"
@@ -5697,7 +5982,10 @@ async def handle_verify_hash(arguments: Dict[str, Any]) -> CallToolResult:
             timestamp_str = _format_chain_timestamp(record.timestamp)
 
             if expected_owner and not _owner_matches(record.owner, expected_owner):
-                msg = "Owner mismatch: the hash is registered to a different owner\n\n"
+                msg = (
+                    "Owner mismatch: the data hash is registered to a different "
+                    "owner\n\n"
+                )
                 msg += f"   Data Hash: {clean_hash}\n"
                 msg += f"   Record owner: {_chain_address(record.owner)}\n"
                 msg += f"   Expected owner: {expected_owner}\n"
@@ -5716,23 +6004,30 @@ async def handle_verify_hash(arguments: Dict[str, Any]) -> CallToolResult:
                     isError=True,
                 )
 
-            response_text = f"⛓️  Verified — hash IS registered on-chain\n\n"
+            response_text = "⛓️  Verified — data hash IS registered on-chain\n\n"
             response_text += f"   Data Hash: {clean_hash}\n"
             response_text += f"   Owner: {_chain_address(record.owner)}\n"
             if expected_owner:
                 response_text += "   Expected owner: matches\n"
             response_text += f"   Registered: {timestamp_str}\n"
             response_text += f"   Data Type: {quote(record.data_type)}\n"
-            response_text += f"   Status: {_gw(record.status.name, 20)}"
-            if record.storage_ref:
-                response_text += f"\n   Storage Ref: {_chain_hash(record.storage_ref)}"
+            response_text += (
+                f"   Status: {_gw(record.status.name, 20)}{RECORD_STATUS_SUFFIX}"
+            )
+            response_text += f"\n   {_swarm_reference_line(record)}"
             response_text += f"\n\n{QUOTED_NOTE}"
             response_text += _format_hints(
-                "download_data", ["anchor_hash", "health_check"]
+                (
+                    "download_data"
+                    if _has_swarm_reference(record)
+                    else "get_provenance"
+                ),
+                ["anchor_hash", "health_check"],
             )
         else:
-            response_text = f"⛓️  Not found — hash is NOT registered on-chain\n\n"
+            response_text = "⛓️  Not found — data hash is NOT registered on-chain\n\n"
             response_text += f"   Data Hash: {clean_hash}"
+            response_text += NOT_FOUND_KEY_HINT
             response_text += _format_hints(
                 "anchor_hash", ["upload_data", "health_check"]
             )
@@ -5799,12 +6094,10 @@ async def handle_get_provenance(arguments: Dict[str, Any]) -> CallToolResult:
 
         timestamp_str = _format_chain_timestamp(record.timestamp)
 
-        status_labels = {
-            0: "ACTIVE — data is live and accessible",
-            1: "RESTRICTED — data access is restricted",
-            2: "DELETED — data marked as deleted",
-        }
-        status_text = _chain_status_label(status_labels, record.status.value)
+        status_text = (
+            _chain_status_label(CHAIN_STATUS_LABELS, record.status.value)
+            + RECORD_STATUS_SUFFIX
+        )
 
         response_text = f"⛓️  Provenance Record\n\n"
         response_text += f"   Data Hash: {clean_hash}\n"
@@ -5812,8 +6105,7 @@ async def handle_get_provenance(arguments: Dict[str, Any]) -> CallToolResult:
         response_text += f"   Registered: {timestamp_str}\n"
         response_text += f"   Data Type: {quote(record.data_type)}\n"
         response_text += f"   Status: {status_text}"
-        if record.storage_ref:
-            response_text += f"\n   Storage Ref: {_chain_hash(record.storage_ref)}"
+        response_text += f"\n   {_swarm_reference_line(record)}"
 
         if record.transformations:
             response_text += f"\n\n   Transformations ({len(record.transformations)}):"
@@ -5828,7 +6120,14 @@ async def handle_get_provenance(arguments: Dict[str, Any]) -> CallToolResult:
             response_text += _more_note(record.accessors)
 
         response_text += f"\n\n{QUOTED_NOTE}"
-        response_text += _format_hints("download_data", ["verify_hash", "anchor_hash"])
+        if _has_swarm_reference(record):
+            response_text += _format_hints(
+                "download_data", ["verify_hash", "anchor_hash"]
+            )
+        else:
+            response_text += _format_hints(
+                "get_provenance_chain", ["verify_hash", "anchor_hash"]
+            )
 
         return CallToolResult(content=[TextContent(type="text", text=response_text)])
 
@@ -5855,8 +6154,9 @@ async def handle_get_provenance(arguments: Dict[str, Any]) -> CallToolResult:
         if DataNotRegisteredError and isinstance(e, DataNotRegisteredError):
             # Intentionally NOT isError — "not found" is a valid query result,
             # not a failure. Guide the agent toward anchor_hash instead.
-            response_text = f"⛓️  Not found — hash is NOT registered on-chain\n\n"
+            response_text = "⛓️  Not found — data hash is NOT registered on-chain\n\n"
             response_text += f"   Data Hash: {clean_hash}"
+            response_text += NOT_FOUND_KEY_HINT
             response_text += _format_hints(
                 "anchor_hash", ["upload_data", "health_check"]
             )
@@ -6063,9 +6363,9 @@ async def handle_record_transform(arguments: Dict[str, Any]) -> CallToolResult:
 
         if isinstance(e, DataNotRegisteredError):
             # Intentionally NOT isError — guide the agent to anchor first.
-            response_text = f"⛓️  Original hash is not registered on-chain\n\n"
+            response_text = "⛓️  Original data hash is not registered on-chain\n\n"
             response_text += f"   The original data must be anchored before recording a transformation.\n"
-            response_text += f"   Hash: {e.data_hash}"
+            response_text += f"   Data Hash: {e.data_hash}"
             response_text += _format_hints(
                 "anchor_hash", ["upload_data", "health_check"]
             )
@@ -6154,7 +6454,8 @@ async def handle_record_merge_transform(arguments: Dict[str, Any]) -> CallToolRe
     """Handle record_merge_transform requests — record N-to-1 merge on-chain.
 
     Write operation: requires PROVENANCE_WALLET_KEY and gas. Links multiple
-    source hashes to a single merged result with a transformation description.
+    source data hashes to a single merged result with a transformation
+    description.
     """
     if not CHAIN_AVAILABLE:
         return CallToolResult(
@@ -6298,9 +6599,12 @@ async def handle_record_merge_transform(arguments: Dict[str, Any]) -> CallToolRe
             )
 
         if isinstance(e, DataNotRegisteredError):
-            response_text = f"⛓️  Source hash is not registered on-chain\n\n"
-            response_text += f"   All source hashes must be anchored before recording a merge transformation.\n"
-            response_text += f"   Hash: {e.data_hash}"
+            response_text = "⛓️  Source data hash is not registered on-chain\n\n"
+            response_text += (
+                "   All source data hashes must be anchored before recording a "
+                "merge transformation.\n"
+            )
+            response_text += f"   Data Hash: {e.data_hash}"
             response_text += _format_hints(
                 "anchor_hash", ["upload_data", "health_check"]
             )
@@ -6422,7 +6726,8 @@ async def handle_get_provenance_chain(arguments: Dict[str, Any]) -> CallToolResu
         if not chain_records:
             response_text = f"⛓️  No provenance chain found\n\n"
             response_text += f"   Data Hash: {clean_hash}\n"
-            response_text += f"   The hash is not registered on-chain."
+            response_text += "   The data hash is not registered on-chain."
+            response_text += NOT_FOUND_KEY_HINT
             response_text += _format_hints(
                 "anchor_hash", ["upload_data", "health_check"]
             )
@@ -6435,22 +6740,20 @@ async def handle_get_provenance_chain(arguments: Dict[str, Any]) -> CallToolResu
         response_text = f"⛓️  Provenance Chain ({len(chain_records)} "
         response_text += f"{'entry' if len(chain_records) == 1 else 'entries'})\n"
 
-        status_labels = {
-            0: "ACTIVE",
-            1: "RESTRICTED",
-            2: "DELETED",
-        }
         for i, record in enumerate(chain_records):
             if len(response_text) > _MAX_CHAIN_TEXT:
                 response_text += (
                     f"\n\n   ... output capped: showing {i} of "
                     f"{len(chain_records)} entries. Use get_provenance on a "
-                    "hash for its full record."
+                    "data hash for its full record."
                 )
                 break
 
             node = _chain_hash(record.data_hash)
-            status_text = _chain_status_label(status_labels, record.status.value)
+            status_text = (
+                _chain_status_label(CHAIN_STATUS_LABELS, record.status.value)
+                + RECORD_STATUS_SUFFIX
+            )
 
             response_text += f"\n\n{node}\n" if i else f"\n{node}\n"
             response_text += f"   Owner: {_chain_address(record.owner)}\n"
@@ -6459,6 +6762,7 @@ async def handle_get_provenance_chain(arguments: Dict[str, Any]) -> CallToolResu
             )
             response_text += f"   Type: {quote(record.data_type)}\n"
             response_text += f"   Status: {status_text}"
+            response_text += f"\n   {_swarm_reference_line(record)}"
 
             parents = getattr(record, "parents", None)
             if isinstance(parents, list):
@@ -6476,7 +6780,7 @@ async def handle_get_provenance_chain(arguments: Dict[str, Any]) -> CallToolResu
                         )
                     else:
                         response_text += (
-                            f"\n   Transform (child hash not recorded): "
+                            "\n   Transform (child data hash not recorded): "
                             f"{quote(t.description)}"
                         )
                 response_text += _more_note(record.transformations, "   ")
@@ -6494,9 +6798,21 @@ async def handle_get_provenance_chain(arguments: Dict[str, Any]) -> CallToolResu
                 "get_provenance_chain", ["get_provenance", "chain_health"]
             )
         else:
-            response_text += _format_hints(
-                "get_provenance", ["download_data", "record_transform"]
+            # download_data only when the queried record has a Swarm
+            # reference (#338).
+            queried = next(
+                (
+                    r
+                    for r in chain_records
+                    if isinstance(getattr(r, "data_hash", None), str)
+                    and r.data_hash.lower() == clean_hash.lower()
+                ),
+                None,
             )
+            related = ["download_data", "record_transform"]
+            if not _has_swarm_reference(queried):
+                related.remove("download_data")
+            response_text += _format_hints("get_provenance", related)
 
         return CallToolResult(content=[TextContent(type="text", text=response_text)])
 
@@ -6534,7 +6850,7 @@ async def handle_get_provenance_chain(arguments: Dict[str, Any]) -> CallToolResu
 
 
 async def handle_set_storage_ref(arguments: Dict[str, Any]) -> CallToolResult:
-    """Handle set_storage_ref requests — attach a storage reference to an on-chain record.
+    """Handle set_storage_ref requests — attach a Swarm reference to an on-chain record.
 
     Write operation: requires PROVENANCE_WALLET_KEY and gas. Set-once, owner-only.
     """
@@ -6594,9 +6910,9 @@ async def handle_set_storage_ref(arguments: Dict[str, Any]) -> CallToolResult:
             chain_client.set_storage_ref, clean_hash, clean_ref
         )
 
-        response_text = f"⛓️  Storage reference linked\n\n"
+        response_text = "⛓️  Swarm reference linked\n\n"
         response_text += f"   Data Hash: {clean_hash}\n"
-        response_text += f"   Storage Ref: {clean_ref}\n"
+        response_text += f"   Swarm reference: {clean_ref}\n"
         response_text += f"   Tx Hash: {result.tx_hash}\n"
         response_text += f"   Block: {result.block_number:,}\n"
         response_text += f"   Gas Used: {result.gas_used:,}"
@@ -6649,13 +6965,13 @@ async def handle_set_storage_ref(arguments: Dict[str, Any]) -> CallToolResult:
             )
 
         if isinstance(e, StorageRefAlreadySetError):
-            response_text = f"⛓️  Storage reference already set\n\n"
+            response_text = "⛓️  Swarm reference already set\n\n"
             response_text += f"   Data Hash: {e.data_hash}"
             if e.existing_storage_ref:
                 existing = _chain_hash(e.existing_storage_ref)
-                response_text += f"\n   Existing Ref: {existing}"
+                response_text += f"\n   Existing Swarm reference: {existing}"
             response_text += (
-                "\n\n   Storage references are set-once and cannot be changed."
+                "\n\n   Swarm references are set-once and cannot be changed."
             )
             response_text += _format_hints("get_provenance", ["lookup_by_storage_ref"])
             return CallToolResult(
@@ -6665,7 +6981,10 @@ async def handle_set_storage_ref(arguments: Dict[str, Any]) -> CallToolResult:
         if isinstance(e, DataNotRegisteredError):
             response_text = f"⛓️  Not found — data hash is NOT registered on-chain\n\n"
             response_text += f"   Data Hash: {e.data_hash}"
-            response_text += "\n\n   Anchor the hash first with anchor_hash, then set the storage reference."
+            response_text += (
+                "\n\n   Anchor the data hash first with anchor_hash, then set the "
+                "Swarm reference."
+            )
             response_text += _format_hints("anchor_hash", ["health_check"])
             return CallToolResult(
                 content=[TextContent(type="text", text=response_text)],
@@ -6734,7 +7053,7 @@ async def handle_set_storage_ref(arguments: Dict[str, Any]) -> CallToolResult:
 
 
 async def handle_lookup_by_storage_ref(arguments: Dict[str, Any]) -> CallToolResult:
-    """Handle lookup_by_storage_ref requests — reverse lookup by storage reference.
+    """Handle lookup_by_storage_ref requests — reverse lookup by Swarm reference.
 
     Read-only: works without PROVENANCE_WALLET_KEY via a read-only
     ChainClient (no signing needed), with the same RPC failover.
@@ -6773,21 +7092,26 @@ async def handle_lookup_by_storage_ref(arguments: Dict[str, Any]) -> CallToolRes
             timestamp_str = _format_chain_timestamp(record.timestamp)
 
             response_text = (
-                f"⛓️  Found — storage reference is linked to a provenance record\n\n"
+                "⛓️  Found — Swarm reference is linked to a provenance record\n\n"
             )
-            response_text += f"   Storage Ref: {clean_ref}\n"
+            response_text += f"   Swarm reference: {clean_ref}\n"
             response_text += f"   Data Hash: {_chain_hash(record.data_hash)}\n"
             response_text += f"   Owner: {_chain_address(record.owner)}\n"
             response_text += f"   Registered: {timestamp_str}\n"
             response_text += f"   Data Type: {quote(record.data_type)}\n"
-            response_text += f"   Status: {_gw(record.status.name, 20)}"
+            response_text += (
+                f"   Status: {_gw(record.status.name, 20)}{RECORD_STATUS_SUFFIX}"
+            )
             response_text += f"\n\n{QUOTED_NOTE}"
             response_text += _format_hints(
                 "download_data", ["get_provenance", "verify_hash"]
             )
         else:
-            response_text = f"⛓️  Not found — no provenance record linked to this storage reference\n\n"
-            response_text += f"   Storage Ref: {clean_ref}"
+            response_text = (
+                "⛓️  Not found — no provenance record linked to this Swarm "
+                "reference\n\n"
+            )
+            response_text += f"   Swarm reference: {clean_ref}"
             response_text += _format_hints(
                 "anchor_hash", ["upload_data", "health_check"]
             )
@@ -6901,6 +7225,12 @@ async def main():
                     logger.info(
                         "Chain: writes disabled — %s",
                         _rpc_log_text(_chain_init_error),
+                    )
+                elif CHAIN_AVAILABLE and settings.provenance_wallet_key:
+                    logger.info(
+                        "Chain: %s (writes unavailable: the write client could "
+                        "not be created at start-up)",
+                        settings.chain_name,
                     )
                 elif CHAIN_AVAILABLE:
                     logger.info("Chain: %s (read-only, no wallet)", settings.chain_name)

@@ -102,6 +102,61 @@ Settings go in `~/.config/swarm-provenance-mcp/.env`, as described under [Config
 
 Maintainers: the release process is in [RELEASING.md](RELEASING.md).
 
+### Connect your MCP host
+
+Each setup below starts read-only: no wallet key and no setting. The storage tools and the read-only chain tools (`verify_hash`, `get_provenance`, `get_provenance_chain`, `lookup_by_storage_ref`, `chain_health`) work right away. To allow chain writes, follow [Enable chain writes](#enable-chain-writes) afterwards. For Claude Desktop, use the JSON above or see [Claude Desktop Integration](#claude-desktop-integration).
+
+#### Claude Code
+
+Add the server for all your projects:
+
+```bash
+claude mcp add --scope user swarm-provenance -- uvx swarm-provenance-mcp
+```
+
+Everything after `--` is the command that starts the server. Check the connection with `claude mcp list`, or with `/mcp` inside a session. `--scope user` stores the entry in `~/.claude.json`, outside any project. Avoid `--scope project`: it writes `.mcp.json` in the project root, which is meant to be committed.
+
+#### Cursor
+
+Put this in `~/.cursor/mcp.json` (all your projects):
+
+```json
+{
+  "mcpServers": {
+    "swarm-provenance": {
+      "command": "uvx",
+      "args": ["swarm-provenance-mcp"]
+    }
+  }
+}
+```
+
+Cursor also reads a project-level `.cursor/mcp.json` with the same format. That file lives in the project and is often committed, so never put a wallet key in it.
+
+#### Other MCP hosts (stdio)
+
+Any host that starts MCP servers over stdio needs only the command and its arguments:
+
+- Command: `uvx`
+- Arguments: `swarm-provenance-mcp`
+
+Most hosts take these as `"command"` and `"args"` in an `mcpServers` block, as in the Cursor example. With the package installed (`pip install swarm-provenance-mcp`), the command `swarm-provenance-mcp` with no arguments works too.
+
+#### Enable chain writes
+
+The write tools (`anchor_hash`, `record_transform`, `record_merge_transform`, `set_storage_ref`) and `chain_balance` need `CHAIN_ENABLED=true` and a funded wallet key. Put both, and the spending caps, in the server's env file, `~/.config/swarm-provenance-mcp/.env` (or the absolute path in `SWARM_PROVENANCE_ENV_FILE`; see [Configuration](#configuration)), not in the host configuration:
+
+```dotenv
+CHAIN_ENABLED=true
+CHAIN_NAME=base-sepolia
+PROVENANCE_WALLET_KEY=<your key, typed into this file only>
+CHAIN_SESSION_BUDGET_ETH=0.01
+CHAIN_MAX_TX_PER_SESSION=10
+CHAIN_MAX_FEE_GWEI=1
+```
+
+Keep the key out of host configurations such as `claude_desktop_config.json`, `~/.claude.json`, `.mcp.json` and `.cursor/mcp.json`, because these files are often committed, synced or pasted into a conversation. For the same reason, do not pass the key with `claude mcp add -e`. The host configuration stays the same for every host above. Restart the host (or reconnect the server) so the server reads the file again, then run `health_check`. Use each key in one server process at a time.
+
 ### From source
 
 1. Clone the repository:
@@ -214,7 +269,7 @@ ignored, the server logs a warning at start-up.
 - `MAX_STAMP_DURATION_HOURS`: Maximum `duration_hours` for `purchase_stamp` / `extend_stamp` (default: `8760`)
 - `UPDATE_CHECK`: Let `health_check` ask `pypi.org` whether a newer release exists and, if so, add a line with `uvx swarm-provenance-mcp@latest` (default: `true`). The check waits at most 3 seconds in total (DNS, connect and the answer), keeps the answer for a day (an hour after a failure) and never fails `health_check`; when it cannot reach PyPI in time it says nothing. Only final releases are compared: a running development or release-candidate build gets no notice
 
-By default the read-only chain tools are listed: `chain_health`, `verify_hash`, `get_provenance`, `get_provenance_chain` and `lookup_by_storage_ref`. They work without a wallet key. With `CHAIN_ENABLED=true`, `chain_balance` and the write tools `anchor_hash`, `record_transform`, `record_merge_transform` and `set_storage_ref` are listed too; they require `PROVENANCE_WALLET_KEY` with a funded wallet. Blockchain dependencies (web3, eth-account) are included in the default install.
+By default the read-only chain tools are listed: `chain_health`, `verify_hash`, `get_provenance`, `get_provenance_chain` and `lookup_by_storage_ref`. They work without a wallet key. With `CHAIN_ENABLED=true`, `chain_balance` and the write tools `anchor_hash`, `record_transform`, `record_merge_transform` and `set_storage_ref` are listed too; they require `PROVENANCE_WALLET_KEY` with a funded wallet. Without a usable wallet (the key unset or not a valid private key, or a failed start-up check), they stay listed, their descriptions start with what is missing, and no `_next` or `_related` hint offers them. Blockchain dependencies (web3, eth-account) are included in the default install.
 
 #### Contract versions
 
@@ -534,7 +589,7 @@ Check whether a data hash (the SHA-256 of the data) is registered on the blockch
 ```
 
 #### `get_provenance` *(on by default; `CHAIN_ENABLED=false` turns it off)*
-Retrieve the full on-chain provenance record for a data hash (the SHA-256 of the data). Returns owner, registration timestamp, data type, status, transformations, and accessors. A record that an older workflow or the Swarm Provenance CLI anchored with a Swarm reference as its key can be checked by passing that Swarm reference. Read-only — no gas or wallet key required.
+Retrieve the full on-chain provenance record for a data hash (the SHA-256 of the data). Returns owner, registration timestamp, data type, the on-chain record status, the Swarm reference, transformations, and accessors. The status (for example `Status: ACTIVE (on-chain record status)`) does not say whether the data can be downloaded: only `download_data` checks that. The Swarm reference line shows the reference, `Swarm reference: none recorded`, or `Swarm reference: not supported by this contract version`, and `download_data` is offered as the next step only when a reference exists. `verify_hash` and `get_provenance_chain` show the same status and Swarm reference lines. A record that an older workflow or the Swarm Provenance CLI anchored with a Swarm reference as its key can be checked by passing that Swarm reference. Read-only — no gas or wallet key required.
 
 **Parameters:**
 - `data_hash` (string, required): The data hash to look up: the SHA-256 of the data, 64 hex characters. `swarm_hash`, its old name, is deprecated but still accepted
@@ -901,21 +956,7 @@ The rebuild installs all dependencies and can take a few minutes, longer than an
 
 #### With on-chain provenance
 
-The read-only chain tools are on without any setting. To enable blockchain anchoring (the write tools), add an `"env"` block to the config. You can use this instead of (or alongside) the env file at `~/.config/swarm-provenance-mcp/.env`:
-
-```json
-{
-  "mcpServers": {
-    "swarm-provenance": {
-      "command": "/path/to/swarm_provenance_MCP/run.sh",
-      "env": {
-        "CHAIN_ENABLED": "true",
-        "PROVENANCE_WALLET_KEY": "0x...your_private_key_here..."
-      }
-    }
-  }
-}
-```
+The read-only chain tools are on without any setting. To enable blockchain anchoring (the write tools), put `CHAIN_ENABLED=true`, the wallet key and the spending caps in the env file at `~/.config/swarm-provenance-mcp/.env`, as shown in [Enable chain writes](#enable-chain-writes). The `command` entry above stays as it is. Do not add the key to an `"env"` block in `claude_desktop_config.json`: this file is often synced, backed up or shared, and the key would sit there in plain text.
 
 Read-only chain tools (`verify_hash`, `get_provenance`, `get_provenance_chain`, `lookup_by_storage_ref`, `chain_health`) are on by default and work without `PROVENANCE_WALLET_KEY`. Write tools (`anchor_hash`, `record_transform`, `record_merge_transform`, `set_storage_ref`) and `chain_balance` require a funded wallet — see [Chain Anchoring](#chain-anchoring-optional) for details.
 
@@ -938,7 +979,7 @@ Use Docker for a zero-install experience — no Python, venv, or pip required:
 }
 ```
 
-The read-only chain tools are on in the image too. To enable chain anchoring (the write tools) with Docker, add the chain env vars:
+The read-only chain tools are on in the image too. The container does not see the env file on the host. To enable chain anchoring (the write tools) with Docker, put the lines from [Enable chain writes](#enable-chain-writes) in a file on the host and pass it with Docker's `--env-file` option, instead of a `-e` argument that holds the key in the JSON:
 
 ```json
 {
@@ -947,15 +988,15 @@ The read-only chain tools are on in the image too. To enable chain anchoring (th
       "command": "docker",
       "args": [
         "run", "-i", "--rm",
-        "-e", "SWARM_GATEWAY_URL=https://provenance-gateway.datafund.io",
-        "-e", "CHAIN_ENABLED=true",
-        "-e", "PROVENANCE_WALLET_KEY=0x...your_private_key_here...",
+        "--env-file", "/absolute/path/to/swarm-provenance-mcp.env",
         "ghcr.io/datafund/swarm-provenance-mcp"
       ]
     }
   }
 }
 ```
+
+Use an absolute path: the host does not expand `~` in these arguments. Docker reads plain `NAME=value` lines only, without quotes or `export`. When you start the container from a shell, `-e PROVENANCE_WALLET_KEY` without a value also works: Docker then copies the variable from the shell's environment.
 
 > **Docker Desktop MCP Toolkit**: If you use Docker Desktop with MCP Toolkit support, the server can be discovered automatically from the Docker MCP catalog.
 
@@ -1094,7 +1135,7 @@ This MCP server is designed to work with AI agents that support the Model Contex
 2. **Authentication errors**: Check that the gateway doesn't require authentication
 3. **Invalid stamp IDs**: Verify stamp IDs are valid batch IDs from the Swarm network
 4. **Timeout errors**: Increase timeout values if operations are taking too long
-5. **Chain: "wallet key not configured"**: Set `PROVENANCE_WALLET_KEY` in the MCP client's `"env"` block or in the env file (`~/.config/swarm-provenance-mcp/.env`, see [Configuration](#configuration)) for write operations (`anchor_hash`, `record_transform`, `set_storage_ref`). Read-only tools work without it. If the error says the key is not a valid private key, fix the value (64 hexadecimal characters, with or without 0x) and restart the server.
+5. **Chain: "wallet key not configured"**: Set `PROVENANCE_WALLET_KEY` in the env file (`~/.config/swarm-provenance-mcp/.env`, see [Enable chain writes](#enable-chain-writes)) for write operations (`anchor_hash`, `record_transform`, `set_storage_ref`). Read-only tools work without it. The server's message also names the MCP client's `"env"` block; prefer the env file, because client configuration files are often committed, synced or pasted into a conversation. If the error says the key is not a valid private key, fix the value (64 hexadecimal characters, with or without 0x) and restart the server.
 6. **Chain: "insufficient funds"**: Fund your wallet with testnet ETH (Base Sepolia faucet) or bridge ETH to Base mainnet. Run `chain_balance` for guidance.
 7. **Chain: "already registered"**: The data hash is already anchored on-chain. If the result is an error, another address owns the record. Registration is first-come, so to anchor a record you own, change the content, upload it again, and anchor the new data hash. Use `get_provenance` to view the existing record.
 8. **Chain: "transformation already recorded"**: The `(original → new)` link already exists on-chain. No gas spent — use `get_provenance_chain` to verify the lineage.

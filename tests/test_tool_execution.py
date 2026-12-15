@@ -2734,9 +2734,12 @@ class TestVerifyHash:
         assert "_next: anchor_hash" in text
 
     async def test_verify_registered_hints(self, server):
-        """Registered hash should suggest download_data next."""
+        """Registered hash with a Swarm reference should suggest download_data
+        next (#338: only with a reference)."""
         mock_client = MagicMock()
-        mock_client.get.return_value = self._mock_record()
+        record = self._mock_record()
+        record.storage_ref = "c" * 64
+        mock_client.get.return_value = record
 
         with (
             patch("swarm_provenance_mcp.server.CHAIN_AVAILABLE", True),
@@ -2915,8 +2918,8 @@ class TestVerifyHash:
         assert not result.isError
         text = result.content[0].text
         assert "IS registered" in text
-        assert "Storage Ref" in text
-        assert storage_ref_hex in text
+        # #338: the label was "Storage Ref".
+        assert f"Swarm reference: {storage_ref_hex}" in text
 
     async def test_verify_invalid_hash(self, server):
         """Invalid hash format should return validation error."""
@@ -3313,8 +3316,8 @@ class TestGetProvenance:
         assert not result.isError
         text = result.content[0].text
         assert "Provenance Record" in text
-        assert "Storage Ref" in text
-        assert storage_ref_hex in text
+        # #338: the label was "Storage Ref".
+        assert f"Swarm reference: {storage_ref_hex}" in text
 
     async def test_get_provenance_no_wallet_not_registered(self, server):
         """get_provenance without wallet should handle unregistered hash."""
@@ -3437,9 +3440,12 @@ class TestGetProvenance:
         assert "retryable: false" in text
 
     async def test_get_provenance_hints(self, server):
-        """Success response should include correct hints."""
+        """Success response should include correct hints (#338: download_data
+        only for a record with a Swarm reference)."""
         mock_client = MagicMock()
-        mock_client.get.return_value = self._mock_record()
+        record = self._mock_record()
+        record.storage_ref = "c" * 64
+        mock_client.get.return_value = record
 
         with (
             patch("swarm_provenance_mcp.server.CHAIN_AVAILABLE", True),
@@ -6969,11 +6975,12 @@ class TestGetProvenanceShowsStorageRef:
 
         assert not result.isError
         text = result.content[0].text
-        assert "Storage Ref" in text
-        assert TEST_STORAGE_REF in text
+        # #338: the label was "Storage Ref".
+        assert f"Swarm reference: {TEST_STORAGE_REF}" in text
 
     async def test_get_provenance_hides_storage_ref_when_none(self, server):
-        """get_provenance should NOT show Storage Ref line when not set."""
+        """get_provenance says no Swarm reference is recorded when not set
+        (#338: before, it printed no line)."""
         mock_client = MagicMock()
         mock_client.get.return_value = self._mock_record(storage_ref=None)
 
@@ -6990,6 +6997,7 @@ class TestGetProvenanceShowsStorageRef:
         assert not result.isError
         text = result.content[0].text
         assert "Storage Ref" not in text
+        assert "   Swarm reference: none recorded\n" in text
 
     async def test_verify_hash_shows_storage_ref(self, server):
         """verify_hash should display storage_ref when set."""
@@ -7008,8 +7016,8 @@ class TestGetProvenanceShowsStorageRef:
 
         assert not result.isError
         text = result.content[0].text
-        assert "Storage Ref" in text
-        assert TEST_STORAGE_REF in text
+        # #338: the label was "Storage Ref".
+        assert f"Swarm reference: {TEST_STORAGE_REF}" in text
 
 
 class TestLocalhostChainPreset:
@@ -7585,7 +7593,9 @@ class TestVerifyHashExpectedOwner:
         result = await self._verify(server, mock_client, {"swarm_hash": TEST_REFERENCE})
 
         lines = _lines(result.content[0].text)
-        assert [l for l in lines if l.startswith("_next:")] == ["_next: download_data"]
+        # #338: no Swarm reference, so get_provenance instead of download_data.
+        nxt = [ln for ln in lines if ln.startswith("_next:")]
+        assert nxt == ["_next: get_provenance"]
 
     @pytest.mark.parametrize("timestamp", [10**20, -1, True, "x", float("inf")])
     async def test_hostile_timestamp_does_not_raise(self, server, timestamp):

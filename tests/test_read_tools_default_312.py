@@ -15,7 +15,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from mcp.types import ListToolsRequest
@@ -326,8 +326,19 @@ class TestHintsInDefaultMode:
     @pytest.mark.parametrize("value", [True, False])
     def test_other_modes_are_unchanged(self, monkeypatch, value):
         monkeypatch.setattr(srv.settings, "chain_enabled", value)
+        # #338: full mode keeps the write hints only with a wallet client.
+        monkeypatch.setattr(srv, "chain_client", MagicMock() if value else None)
         assert srv._format_hints("anchor_hash", ["upload_data", "health_check"]) == (
             "\n\n_next: anchor_hash\n_related: upload_data, health_check"
+        )
+
+    def test_full_mode_without_wallet_client_hides_write_tools(self, monkeypatch):
+        # #338: before, full mode without a wallet client gave
+        # "_next: anchor_hash\n_related: upload_data, health_check".
+        monkeypatch.setattr(srv.settings, "chain_enabled", True)
+        monkeypatch.setattr(srv, "chain_client", None)
+        assert srv._format_hints("anchor_hash", ["upload_data", "health_check"]) == (
+            "\n\n_next: health_check\n_related: upload_data"
         )
 
     async def test_verify_hash_not_found_points_to_health_check(

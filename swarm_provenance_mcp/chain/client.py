@@ -1428,6 +1428,7 @@ class ChainClient:
             timestamp=timestamp,
             data_type=data_type,
             storage_ref=parsed_storage_ref,
+            storage_ref_supported=len(record) >= 8,
             status=DataStatusEnum(status),
             accessors=list(accessors),
             transformations=chain_transformations,

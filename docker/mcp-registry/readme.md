@@ -34,4 +34,4 @@ The Docker image must be published to GHCR first. It is published only from a re
 | `v1.3.0rc1` (pre-release) | `1.3.0rc1` only |
 
 The image is available at `ghcr.io/datafund/swarm-provenance-mcp:latest`.
-Pin a release with its version, `ghcr.io/datafund/swarm-provenance-mcp:<version>`, for example `:0.3.2`.
+Pin a release with its version, `ghcr.io/datafund/swarm-provenance-mcp:<version>`, for example `:0.4.0`.

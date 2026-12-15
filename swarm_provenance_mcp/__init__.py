@@ -4,4 +4,4 @@ A Model Context Protocol server for managing Swarm postage stamps through
 a centralized FastAPI gateway.
 """
 
-__version__ = "0.3.2"
+__version__ = "0.4.0"

@@ -76,10 +76,10 @@ CHAIN_MODES = {"unset": None, "false": False, "true": True}
 def expected_version():
     """The version of the source the image is built from (#358).
 
-    Read from pyproject.toml, not with importlib.metadata: the Dockerfile
-    installs this tree with 'pip install .', and the test environments are
-    built with 'uv sync --no-install-project', so importlib.metadata would
-    find no installed copy of the package, or some other one.
+    Read from pyproject.toml, not with importlib.metadata: in some test
+    environments (for example 'uv sync --no-install-project')
+    importlib.metadata cannot see this tree, and pyproject.toml is what the
+    Dockerfile installs ('pip install .').
     """
     with open(REPO_ROOT / "pyproject.toml", "rb") as fh:
         return tomllib.load(fh)["project"]["version"]
@@ -251,6 +251,7 @@ class TestDockerBuild:
             capture_output=True,
             text=True,
             timeout=300,
+            cwd=REPO_ROOT,
         )
         assert (
             result.returncode == 0
@@ -511,7 +512,11 @@ class TestMCPProtocol:
     """Tests that verify the MCP server responds correctly to protocol messages."""
 
     def test_initialize(self):
-        """Server responds to initialize with correct protocol version and server info."""
+        """Server answers initialize with the right protocol version and server info.
+
+        The reported version must equal [project].version in pyproject.toml,
+        so this also fails when the mcp_server_version default in config.py
+        differs from pyproject.toml."""
         responses, _ = send_mcp_messages([INITIALIZE_REQUEST])
 
         assert len(responses) >= 1

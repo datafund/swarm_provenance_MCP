@@ -88,8 +88,31 @@ pytest tests/test_docker.py -v
 Tests run automatically on:
 - Every pull request to `main` or `development` (`Tests` workflow: unit tests, fresh-install smoke, image smoke)
 - Every push to `main` or `development` (`Tests` workflow). It builds and starts the Docker image but never pushes it; `docker-publish.yml` runs the same workflow on a release tag before the approved image push
-- Daily at 2 AM UTC (scheduled)
-- Manual trigger via GitHub Actions
+- Every night at 02:00 UTC, and on a manual run (`Regression and Safety Tests` workflow, `regression_tests.yml`)
+
+The nightly workflow does not run on pull requests or pushes. It looks for
+problems that appear without a code change:
+- The "Security audit" job runs `pip-audit` on the versions in `uv.lock`, and
+  `bandit`, which fails on a finding of medium or high severity.
+- The `version-ranges` job installs the newest versions that the ranges in
+  `pyproject.toml` allow, without `uv.lock` (`uv sync --upgrade`, uv's default
+  "highest" resolution), and runs the unit tests on Python 3.10 and 3.13. A
+  user who installs the package gets these versions, so a new upstream release
+  that breaks the package fails here first. The lowest versions in the ranges
+  are not tested.
+- The smoke, performance, compatibility and Docker jobs use `uv.lock`. A failed
+  job of any kind fails the run.
+
+When a run fails, the `report-failure` job opens the issue "Nightly regression
+workflow is failing", or comments on it while it is open. Close the issue when
+the workflow passes again.
+
+A second cron runs the `schedule-check` job every Monday at 06:00 UTC (and on a
+manual run). It fails, and reports in the same issue, when the newest nightly
+run started more than 2 days ago. It cannot detect every way the nightly stops.
+GitHub disables scheduled workflows in a public repository after 60 days
+without repository activity, and that disables both crons, so this check stops
+too. GitHub runs scheduled workflows from the default branch (`main`) only.
 
 ## By default, the test run never touches the production gateway
 

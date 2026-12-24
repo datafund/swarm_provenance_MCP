@@ -1,18 +1,36 @@
 name: Regression and Safety Tests
 
+# Nightly checks that can find something new without a code change:
+# - security-audit: new advisories for the versions in uv.lock;
+# - version-ranges: new releases inside the version ranges in pyproject.toml,
+#   installed without the lock, the way a user installs the package.
+# Pull requests and pushes are tested by tests.yml, not here.
+#
+# A failed run opens one issue, or comments on it while it is open.
+#
+# A second, weekly cron runs only the schedule-check job. It fails when the
+# last nightly run is more than 2 days old. It cannot detect the case where
+# GitHub disables scheduled workflows after 60 days without repository
+# activity: that disables this workflow, both crons included.
+#
+# GitHub runs scheduled workflows from the default branch (main) only.
+
 on:
-  push:
-    branches: [ main, development ]
-  pull_request:
-    branches: [ main, development ]
   schedule:
-    # Run daily at 2 AM UTC to catch issues early
-    - cron: '0 2 * * *'
+    - cron: '0 2 * * *'  # nightly
+    - cron: '0 6 * * 1'  # weekly: schedule-check only
   workflow_dispatch:
-    # Allow manual triggering
+
+permissions:
+  contents: read
+
+env:
+  # Keep every test run off the production gateway.
+  SWARM_GATEWAY_URL: http://127.0.0.1:9
 
 jobs:
   smoke-tests:
+    if: github.event.schedule != '0 6 * * 1'
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -46,6 +64,7 @@ jobs:
         uv run --no-sync pytest tests/test_security_safety.py -v --tb=short
 
   performance-tests:
+    if: github.event.schedule != '0 6 * * 1'
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -67,6 +86,7 @@ jobs:
         uv run --no-sync pytest tests/test_performance_regression.py -v --tb=short --run-performance
 
   compatibility-tests:
+    if: github.event.schedule != '0 6 * * 1'
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -91,43 +111,43 @@ jobs:
       run: |
         uv run --no-sync pytest tests/test_integration_smoke.py::TestMCPFrameworkCompatibility -v
 
-  integration-tests:
+  version-ranges:
+    # Installs the newest versions that the ranges in pyproject.toml allow
+    # (uv's default "highest" resolution), not the versions in uv.lock, and
+    # runs the unit tests. A user who installs the package gets these
+    # versions, so an upstream release that breaks the package fails here
+    # before users install it. The lowest versions are not tested.
+    if: github.event.schedule != '0 6 * * 1'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.10', '3.13']
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-    - name: Set up Python 3.11
+    - name: Set up Python ${{ matrix.python-version }}
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
-        python-version: '3.11'
+        python-version: ${{ matrix.python-version }}
 
     - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
         version: "0.13.14"
 
-    - name: Install dependencies (from uv.lock)
-      run: uv sync --locked --python 3.11 --extra test
+    # --upgrade resolves again from pyproject.toml and ignores the versions
+    # in uv.lock. The new lock stays in this runner; it is never committed.
+    - name: Install the newest versions in the ranges (no lock)
+      run: uv sync --upgrade --python ${{ matrix.python-version }} --extra test
 
-    - name: Run integration tests (mocked)
-      run: |
-        uv run --no-sync pytest tests/test_integration_smoke.py -v -k "not test_gateway" --tb=short
+    - name: List the installed versions
+      run: uv pip list
 
-    # Uncomment when real gateway integration is needed:
-    # - name: Start gateway service
-    #   run: |
-    #     cd ../swarm_connect
-    #     python -m pip install -r requirements.txt
-    #     python run.py &
-    #     sleep 10
-
-    # - name: Run real integration tests
-    #   run: |
-    #     pytest tests/test_integration_smoke.py -v -m integration --run-integration --tb=short
-    #   env:
-    #     # tests/conftest.py overrides SWARM_GATEWAY_URL with this value.
-    #     SWARM_TEST_GATEWAY_URL: http://localhost:8000
+    - name: Run tests (no Docker, no live gateway)
+      run: uv run --no-sync pytest -m "not docker"
 
   security-audit:
+    if: github.event.schedule != '0 6 * * 1'
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -154,24 +174,17 @@ jobs:
         uv export --frozen --all-extras --all-groups --no-emit-project --format pylock.toml -o "$RUNNER_TEMP/audit/pylock.toml"
         uv run --no-sync pip-audit --locked "$RUNNER_TEMP/audit"
 
+    # Fails on a finding of medium or high severity. The low-severity
+    # findings (try/except/pass) are listed in the log but do not fail it.
     - name: Run bandit security linter
-      run: |
-        uv run --no-sync bandit -r swarm_provenance_mcp/ -f json -o bandit-report.json || true
-        uv run --no-sync bandit -r swarm_provenance_mcp/ || echo "Bandit scan completed"
+      run: uv run --no-sync bandit -r swarm_provenance_mcp/ --severity-level medium
 
     - name: Run custom security tests
       run: |
         uv run --no-sync pytest tests/test_security_safety.py -v --tb=short
 
-    - name: Upload security reports
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      if: always()
-      with:
-        name: security-reports
-        path: |
-          bandit-report.json
-
   docker-tests:
+    if: github.event.schedule != '0 6 * * 1'
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -199,21 +212,91 @@ jobs:
       run: uv run --no-sync pytest tests/test_docker.py -v --tb=short -m docker
 
   test-results:
+    if: ${{ !cancelled() && github.event.schedule != '0 6 * * 1' }}
     runs-on: ubuntu-latest
-    needs: [smoke-tests, performance-tests, compatibility-tests, security-audit, docker-tests]
-    if: always()
+    needs: [smoke-tests, performance-tests, compatibility-tests, version-ranges, security-audit, docker-tests]
     steps:
     - name: Report test results
+      env:
+        SMOKE: ${{ needs.smoke-tests.result }}
+        PERFORMANCE: ${{ needs.performance-tests.result }}
+        COMPATIBILITY: ${{ needs.compatibility-tests.result }}
+        RANGES: ${{ needs.version-ranges.result }}
+        SECURITY: ${{ needs.security-audit.result }}
+        DOCKER: ${{ needs.docker-tests.result }}
       run: |
-        echo "## Test Results Summary" >> $GITHUB_STEP_SUMMARY
-        echo "- Smoke tests: ${{ needs.smoke-tests.result }}" >> $GITHUB_STEP_SUMMARY
-        echo "- Performance tests: ${{ needs.performance-tests.result }}" >> $GITHUB_STEP_SUMMARY
-        echo "- Compatibility tests: ${{ needs.compatibility-tests.result }}" >> $GITHUB_STEP_SUMMARY
-        echo "- Security audit: ${{ needs.security-audit.result }}" >> $GITHUB_STEP_SUMMARY
-        echo "- Docker tests: ${{ needs.docker-tests.result }}" >> $GITHUB_STEP_SUMMARY
+        {
+          echo "## Test Results Summary"
+          echo "- Smoke tests: $SMOKE"
+          echo "- Performance tests: $PERFORMANCE"
+          echo "- Compatibility tests: $COMPATIBILITY"
+          echo "- Version ranges (no lock): $RANGES"
+          echo "- Security audit: $SECURITY"
+          echo "- Docker tests: $DOCKER"
+        } >> "$GITHUB_STEP_SUMMARY"
 
-    - name: Fail if critical tests failed
-      if: needs.smoke-tests.result == 'failure' || needs.security-audit.result == 'failure'
+    - name: Fail if any job failed
+      if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
       run: |
-        echo "Critical tests failed - failing the workflow"
+        echo "At least one job failed or was cancelled - failing the workflow"
         exit 1
+
+  schedule-check:
+    # Fails when the newest nightly run started more than 2 days ago. Runs on
+    # the weekly cron and on a manual run. It cannot detect GitHub's 60-day
+    # disabling of scheduled workflows, because that disables this cron too.
+    if: github.event.schedule == '0 6 * * 1' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps:
+    - name: Check that the nightly run is recent
+      env:
+        GH_TOKEN: ${{ github.token }}
+        RUN_ID: ${{ github.run_id }}
+        MAX_AGE_DAYS: 2
+      run: |
+        set -euo pipefail
+        # The newest scheduled run of this workflow, other than this run.
+        last=$(gh run list -R "$GITHUB_REPOSITORY" --workflow regression_tests.yml \
+          --event schedule --limit 20 --json databaseId,createdAt \
+          --jq '[.[] | select((.databaseId | tostring) != env.RUN_ID)] | first | .createdAt // ""')
+        if [ -z "$last" ]; then
+          echo "::error::No scheduled run of regression_tests.yml was found."
+          exit 1
+        fi
+        age=$(( $(date -u +%s) - $(date -u -d "$last" +%s) ))
+        echo "Newest scheduled run started at $last ($(( age / 3600 )) hours ago)."
+        if [ "$age" -gt $(( MAX_AGE_DAYS * 86400 )) ]; then
+          echo "::error::The nightly run is more than $MAX_AGE_DAYS days old. Check that the schedule is enabled in the Actions tab."
+          exit 1
+        fi
+
+  report-failure:
+    # Opens one issue for a failed run, or comments on it while it is open.
+    if: ${{ !cancelled() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+    needs: [smoke-tests, performance-tests, compatibility-tests, version-ranges, security-audit, docker-tests, test-results, schedule-check]
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+    - name: Open or update the failure issue
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TITLE: Nightly regression workflow is failing
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        EVENT: ${{ github.event_name }}
+        REF_NAME: ${{ github.ref_name }}
+      run: |
+        set -euo pipefail
+        body="The \`Regression and Safety Tests\` workflow failed ($EVENT on \`$REF_NAME\`): $RUN_URL"
+        n=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --limit 1000 \
+          --json number,title --jq '[.[] | select(.title == env.TITLE)] | first | .number // ""')
+        if [ -n "$n" ]; then
+          gh issue comment "$n" -R "$GITHUB_REPOSITORY" --body "$body"
+        else
+          gh issue create -R "$GITHUB_REPOSITORY" --title "$TITLE" \
+            --body "$body
+
+        Later failed runs comment on this issue. Close it when the workflow passes again."
+        fi

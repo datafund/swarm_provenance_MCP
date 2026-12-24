@@ -51,13 +51,14 @@ UV_VERSION_FILES = [
 ]
 
 # Jobs that install the package and its test tools: all of them use the lock.
+# regression_tests.yml's version-ranges job is not listed on purpose: it tests
+# the newest versions that the ranges in pyproject.toml allow (issue #356).
 LOCKED_JOBS = {
     "tests.yml": ["unit"],
     "regression_tests.yml": [
         "smoke-tests",
         "performance-tests",
         "compatibility-tests",
-        "integration-tests",
         "security-audit",
         "docker-tests",
     ],

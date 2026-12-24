@@ -6,15 +6,26 @@ sound, and the MCP server responds to protocol messages properly.
 Requires Docker to be running. Tests are skipped if Docker is unavailable.
 """
 
+import asyncio
 import json
 import queue
 import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
+from unittest.mock import patch
 
 import pytest
+from mcp.types import ListToolsRequest
 
-from swarm_provenance_mcp import __version__
+import swarm_provenance_mcp
+from swarm_provenance_mcp import server as srv
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:  # pytest depends on tomli before Python 3.11
+    import tomli as tomllib
 
 pytestmark = pytest.mark.docker
 
@@ -54,29 +65,45 @@ HEALTH_CHECK_REQUEST = {
     "params": {"name": "health_check", "arguments": {}},
 }
 
-STORAGE_TOOLS = [
-    "purchase_stamp",
-    "get_stamp_status",
-    "list_stamps",
-    "extend_stamp",
-    "upload_data",
-    "download_data",
-    "check_stamp_health",
-    "get_wallet_info",
-    "get_notary_info",
-    "health_check",
-]
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
-# Read-only chain tools: listed by default (CHAIN_ENABLED unset, #312).
-READ_CHAIN_TOOLS = [
-    "chain_health",
-    "verify_hash",
-    "get_provenance",
-    "get_provenance_chain",
-    "lookup_by_storage_ref",
-]
+# CHAIN_ENABLED values the tools/list tests start the container with, mapped
+# to the value of settings.chain_enabled that each one gives (#358).
+# CHAIN_ENABLED=true without a wallet key still lists every chain tool.
+CHAIN_MODES = {"unset": None, "false": False, "true": True}
 
-EXPECTED_TOOLS = STORAGE_TOOLS + READ_CHAIN_TOOLS
+
+def expected_version():
+    """The version of the source the image is built from (#358).
+
+    Read from pyproject.toml, not with importlib.metadata: in some test
+    environments (for example 'uv sync --no-install-project')
+    importlib.metadata cannot see this tree, and pyproject.toml is what the
+    Dockerfile installs ('pip install .').
+    """
+    with open(REPO_ROOT / "pyproject.toml", "rb") as fh:
+        return tomllib.load(fh)["project"]["version"]
+
+
+def expected_tools(chain_enabled):
+    """Names of the tools the server in this tree lists for one value of
+    settings.chain_enabled (#358). Taken from the server's own tools/list
+    handler, so a new tool needs no change here. The image installs the
+    chain dependencies, so they count as installed here too."""
+    package_dir = Path(swarm_provenance_mcp.__file__).resolve().parent
+    assert package_dir == REPO_ROOT / "swarm_provenance_mcp", (
+        f"swarm_provenance_mcp was imported from {package_dir}, not from the "
+        f"tree the image is built from ({REPO_ROOT})"
+    )
+    with (
+        patch.object(srv, "CHAIN_AVAILABLE", True),
+        patch.object(srv.settings, "chain_enabled", chain_enabled),
+        patch.object(srv.settings, "provenance_wallet_key", None),
+    ):
+        handler = srv.create_server().request_handlers[ListToolsRequest]
+        result = asyncio.run(handler(ListToolsRequest(method="tools/list")))
+    return sorted(t.name for t in result.root.tools)
+
 
 # Settings every container under test gets, unless a test overrides them:
 # no production gateway, no update check against pypi.org, and a closed local
@@ -192,6 +219,7 @@ def build_docker_image():
         capture_output=True,
         text=True,
         timeout=300,
+        cwd=REPO_ROOT,
     )
     assert result.returncode == 0, f"Docker build failed:\n{result.stderr}"
 
@@ -223,6 +251,7 @@ class TestDockerBuild:
             capture_output=True,
             text=True,
             timeout=300,
+            cwd=REPO_ROOT,
         )
         assert (
             result.returncode == 0
@@ -483,7 +512,11 @@ class TestMCPProtocol:
     """Tests that verify the MCP server responds correctly to protocol messages."""
 
     def test_initialize(self):
-        """Server responds to initialize with correct protocol version and server info."""
+        """Server answers initialize with the right protocol version and server info.
+
+        The reported version must equal [project].version in pyproject.toml,
+        so this also fails when the mcp_server_version default in config.py
+        differs from pyproject.toml."""
         responses, _ = send_mcp_messages([INITIALIZE_REQUEST])
 
         assert len(responses) >= 1
@@ -493,40 +526,38 @@ class TestMCPProtocol:
         result = init_response["result"]
         assert result["protocolVersion"] == "2024-11-05"
         assert result["serverInfo"]["name"] == "swarm-provenance-mcp"
-        # The image reports the package version; a release changes both together.
-        assert result["serverInfo"]["version"] == __version__
+        # The image reports the version of the source it was built from.
+        assert result["serverInfo"]["version"] == expected_version()
 
-    def test_tools_list(self):
-        """Server returns the default tools: the storage tools and the
-        read-only chain tools, without the write tools or chain_balance."""
-        responses, _ = send_mcp_messages(
-            [
-                INITIALIZE_REQUEST,
-                INITIALIZED_NOTIFICATION,
-                TOOLS_LIST_REQUEST,
-            ]
-        )
+    def test_expected_tools_are_plausible(self):
+        """The tool names the tools/list test expects come from the server
+        in this tree and are not empty: CHAIN_ENABLED=false lists fewer
+        tools than the default, the default fewer than CHAIN_ENABLED=true,
+        and all of them list health_check."""
+        off = expected_tools(False)
+        default = expected_tools(None)
+        full = expected_tools(True)
+        assert "health_check" in off
+        assert set(off) < set(default) < set(full)
 
-        tools_response = next(r for r in responses if r.get("id") == 2)
-        tool_names = [t["name"] for t in tools_response["result"]["tools"]]
-
-        assert sorted(tool_names) == sorted(EXPECTED_TOOLS)
-
-    def test_tools_list_with_chain_disabled(self):
-        """CHAIN_ENABLED=false lists the storage tools only."""
+    @pytest.mark.parametrize("mode", sorted(CHAIN_MODES))
+    def test_tools_list(self, mode):
+        """For each CHAIN_ENABLED value, the container lists exactly the
+        tools the server in this tree registers for it."""
+        env_vars = {} if mode == "unset" else {"CHAIN_ENABLED": mode}
         responses, _ = send_mcp_messages(
             [
                 INITIALIZE_REQUEST,
                 INITIALIZED_NOTIFICATION,
                 TOOLS_LIST_REQUEST,
             ],
-            env_vars={"CHAIN_ENABLED": "false"},
+            env_vars=env_vars,
         )
 
         tools_response = next(r for r in responses if r.get("id") == 2)
         tool_names = [t["name"] for t in tools_response["result"]["tools"]]
 
-        assert sorted(tool_names) == sorted(STORAGE_TOOLS)
+        assert sorted(tool_names) == expected_tools(CHAIN_MODES[mode])
 
     def test_tools_have_schemas(self):
         """Every tool has an inputSchema with type=object."""

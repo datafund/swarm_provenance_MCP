@@ -15,3 +15,9 @@ updates:
     target-branch: "development"
     schedule:
       interval: "weekly"
+    ignore:
+      # mcp 2.x removed the Server API that server.py uses (for example
+      # `Server.list_tools`), so pyproject.toml keeps `mcp<2`. Remove this rule
+      # when the server is ported to mcp 2.x (#359).
+      - dependency-name: "mcp"
+        update-types: ["version-update:semver-major"]

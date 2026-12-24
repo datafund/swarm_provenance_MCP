@@ -156,7 +156,7 @@ Contract version names: in code, "v2" (`_supports_v2`, `supports_transformation_
 - **HTTP Client**: Uses `requests>=2.31.0,<3` for gateway communication
 - **Data Validation**: Uses `pydantic>=2,<3` and `pydantic-settings>=2,<3` for settings and request validation
 - **Configuration**: Uses `python-dotenv>=1,<2` for environment management
-- **Chain**: Uses `web3>=7,<8`, `eth-account>=0.13,<0.14` and `eth-utils>=5,<6` (bounded: a new release can change signing or hashing)
+- **Chain**: Uses `web3>=7,<8`, `eth-account>=0.13,<0.14` and `eth-utils>=5,<7` (bounded: a new release can change signing or hashing)
 - **Lockfile** (`uv.lock`, #329): exact versions with hashes for Python 3.10 and later, all extras and the `ci` dependency group (`pip-audit`, Python 3.11 and later only). The published wheel keeps the ranges. CI installs with `uv sync --locked` (uv 0.13.14, `astral-sh/setup-uv`), so a stale lock fails CI; `publish.yml` runs `uv lock --check`; the `Dockerfile` installs from a `uv export` with `pip install --require-hashes`. Only `install-smoke` installs from the ranges (`pip install .`), on purpose. The security-audit job runs `pip-audit --locked` on a `pylock.toml` export and fails on a finding; `safety` was removed from the `security` extra (it pins `filelock<4`, and the advisory fixes are in 4.x). Run `uv lock` after changing dependencies or the version. `tests/test_lockfile_329.py` checks the lock, the workflows (no unpinned `pip install`), the Dockerfile and Dependabot. How to update: `RELEASING.md`, "The lockfile (uv.lock)"
 - Every third-party import must be declared in `pyproject.toml`, and `mcp`, `web3`, `eth-account`, `eth-utils` and `pydantic-settings` must keep an upper bound; `tests/test_install_and_release_safety.py` enforces both
 
